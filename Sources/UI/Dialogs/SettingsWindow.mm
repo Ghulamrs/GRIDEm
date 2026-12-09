@@ -84,7 +84,9 @@ using namespace GRIDEm;
     NSButton* _reopen;
     NSButton* _saveBefore;
     NSButton* _jumpFirst;
+    NSButton* _showCommands;
     NSButton* _askNative;
+    NSButton* _cAsCpp;
     NSButton* _runInIde;
     NSTextField* _jobs;
     GRPathField* _location;
@@ -101,7 +103,11 @@ using namespace GRIDEm;
     _reopen = [form addCheck:@"Reopen the last workspace at start-up" on:env->ReopenLastWorkspace];
     _saveBefore = [form addCheck:@"Save all files before building" on:env->SaveBeforeBuild];
     _jumpFirst = [form addCheck:@"Go to the first error when a build fails" on:env->JumpToFirstError];
+    _showCommands = [form addCheck:@"Show each tool's command line in the Output pane (the build's log in the obj folder has them always)"
+                                on:env->ShowCommandLines];
     _askNative = [form addCheck:@"Offer the vendor's assembler and linker when the project's own fail" on:env->AskNativeTools];
+    _cAsCpp = [form addCheck:@"Treat .c as .cpp in a C++ project (the C++ compiler compiles a .c file, and *.cpp takes it)"
+                          on:env->TreatCAsCpp];
     _runInIde = [form addCheck:@"Run programs in the Output pane, with an input line (off: Terminal)" on:env->RunInIde];
     _jobs = [form addNumber:@"Files compiled at once" value:std::min(64, std::max(0, env->BuildJobs)) min:0 max:64 decimals:0];
     [form addNote:[NSString stringWithFormat:@"0: one per processor (%ld here); 1: one file at a time. The Output pane and "
@@ -128,7 +134,9 @@ using namespace GRIDEm;
     env->ReopenLastWorkspace = _reopen.state == NSControlStateValueOn;
     env->SaveBeforeBuild = _saveBefore.state == NSControlStateValueOn;
     env->JumpToFirstError = _jumpFirst.state == NSControlStateValueOn;
+    env->ShowCommandLines = _showCommands.state == NSControlStateValueOn;
     env->AskNativeTools = _askNative.state == NSControlStateValueOn;
+    env->TreatCAsCpp = _cAsCpp.state == NSControlStateValueOn;
     env->RunInIde = _runInIde.state == NSControlStateValueOn;
     env->BuildJobs = std::min(64, std::max(0, _jobs.intValue));
     env->DefaultProjectLocation = GRStd(_location.value);
@@ -280,6 +288,7 @@ using namespace GRIDEm;
     NSPopUpButton* _compiler;
     NSPopUpButton* _c6747;
     NSPopUpButton* _windows;
+    NSButton* _stepIntoRuntime;
     NSPopUpButton* _runtime;
 }
 
@@ -291,7 +300,7 @@ using namespace GRIDEm;
     _ride = [[GRPathField alloc] initFolder:YES status:YES];
     _ride.value = GRNS(env->RideRoot);
     [form addRow:@"Installation root or bin" view:_ride];
-    [form addNote:@"Where c90, cpp11, shalimar, masm, link, asm6x, lnk6x, vm6747, sim6747 and lib/rts6x-tms6747 are "
+    [form addNote:@"Where c90, cpp11, shalimar, masm, link, asm6x, lnk6x, vm6747, sim6747 and lib/tms6747 are "
                    "looked for when a toolchain names a tool without a folder. Empty: a RIDE installation inside GRIDEm.app, then PATH."];
 
     std::string root = Services::RideToolchain::InstallRoot(Settings::ToolchainSettings::RideRoot);
@@ -348,6 +357,7 @@ using namespace GRIDEm;
                      selected:GRNS(env->EffectiveWindowsDebugger())];
     [form addNote:@"Windows only, kept for GRIDEd: auto takes gride-dbg, GRIDE's own debugger, when it is beside GRIDE, "
                    "else cdb, else lldb. Not used on the Mac."];
+    _stepIntoRuntime = [form addCheck:@"Step into GRIDE's runtime (gride-dbg, Windows only - kept for GRIDEd)" on:env->StepIntoRuntime];
     std::string rt = env->EffectiveWindowsRuntime();
     NSArray<NSString*>* runtimes = @[@"automatic", @"GRIDE's runtime", @"Microsoft's CRT"];
     _runtime = [form addPopup:@"Windows C runtime" items:runtimes
@@ -373,6 +383,7 @@ using namespace GRIDEm;
     env->DefaultCompiler = GRStd(_compiler.titleOfSelectedItem);
     env->C6747Debugger = GRStd(_c6747.titleOfSelectedItem);
     env->WindowsDebugger = GRStd(_windows.titleOfSelectedItem);
+    env->StepIntoRuntime = _stepIntoRuntime.state == NSControlStateValueOn;
     NSInteger r = _runtime.indexOfSelectedItem;
     env->WindowsRuntime = r == 1 ? "grt" : r == 2 ? "msvc" : "auto";
 }

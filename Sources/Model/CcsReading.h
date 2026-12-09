@@ -41,7 +41,7 @@ namespace GRIDEm { namespace Model {
         std::string File;
         bool Loaded() const { return !defs.empty(); }
 
-        // lib/ccs in the app's Resources, beside the program, above it, under the installation's root
+        // share/ccs (toolchain.json's definitionsDir) in the app's Resources, beside the program, above it, under the installation's root
         static std::string DefinitionsDir();
         // the file for a compiler version: its major's; false, with a reason, when it is not there
         bool Load(const std::string& version, std::string& why);

@@ -92,7 +92,7 @@ using namespace GRIDEm;
     NSString* typed = [_name.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
     NSString* stem = typed.length > 0 ? typed.stringByDeletingPathExtension : @"newfile";
     _name.stringValue = [stem stringByAppendingString:GRNS(t->Extension)];
-    _folderBox.stringValue = GRNS(t->Folder);
+    _folderBox.stringValue = GRNS(Services::ProjectTemplates::GroupFor(_project, *t));
 }
 
 - (BOOL)accept
@@ -107,10 +107,9 @@ using namespace GRIDEm;
         return NO;
     }
     if (name.pathExtension.length == 0) name = [name stringByAppendingString:GRNS(t->Extension)];
-    NSString* folder = self.folder.length > 0 ? self.folder : GRNS(t->Folder);
-    std::string dir = _project->ProjectDir();
-    if (![folder isEqualToString:@"linker"] && ![folder isEqualToString:@"doc"])
-        dir = Platform::Paths::Combine(dir, GRStd(folder));
+    // the group the project keeps such a file in, under either layout's name, and the folder its entries are in
+    NSString* folder = self.folder.length > 0 ? self.folder : GRNS(Services::ProjectTemplates::GroupFor(_project, *t));
+    std::string dir = Services::ProjectTemplates::DirFor(_project, GRStd(folder));
     std::string path = Platform::Paths::Combine(dir, GRStd(name));
     if (Platform::Paths::Exists(path) && _project->ContainsFile(path))
     {

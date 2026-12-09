@@ -21,6 +21,7 @@
 #include "BuildConfiguration.h"
 #include "CcsReading.h"
 #include "VsSolution.h"
+#include "../Services/Block.h"
 #include <functional>
 #include <map>
 #include <memory>
@@ -30,13 +31,19 @@
 
 namespace GRIDEm { namespace Model {
 
-    // A named group of files shown as a folder in Project Explorer
+    // A named group of files shown as a folder in Project Explorer.
+    // **Entries are what the .pro says, Files what that gives** (GRIDEd's ProjectFolder; the common design's
+    // 3.4): an entry is a name or a pattern - "src/*.c" - and the block (common/compile, Services/Block.h) works
+    // out the files; GRIDEm expands no pattern itself. Everything that shows or builds a project reads Files.
+    // Only the load, the save and the project's AddFile, RemoveFile and RenameFile touch Entries. A project read
+    // from CCS or Visual Studio has Files alone.
     class ProjectFolder
     {
     public:
         explicit ProjectFolder(const std::string& name) : Name(name) {}
         std::string Name;
         std::vector<std::string> Files;      // relative paths with '/'
+        std::vector<std::string> Entries;    // as written: names and patterns
     };
     typedef std::shared_ptr<ProjectFolder> ProjectFolderPtr;
 
@@ -156,6 +163,9 @@ namespace GRIDEm { namespace Model {
 
         std::string ProjectDir() const;
         bool IsCcs() const { return Kind == "ccs7"; }
+        // a Code Composer Studio 3.x project (.pjt), read by the block as the .pro it means and opened read-only;
+        // the block plans its builds from the .pjt (GRIDEd's IsCcs3)
+        bool IsCcs3() const { return Kind == "ccs3"; }
         bool IsVs() const { return Kind == "vs"; }
         // the one .pro format ("groups", "build"), as GRIDE 1.0, RIDE and GRIDEd write it
         bool IsRide() const { return Kind == "ride"; }
@@ -190,6 +200,20 @@ namespace GRIDEm { namespace Model {
         ProjectFolderPtr GetOrAddFolder(const std::string& name);
         // default logical folder for a file, decided by its extension
         static std::string DefaultFolderFor(const std::string& path);
+        // ---- files by pattern (the common design's 3.4) ---------------------------
+        // the .pro's "exclude": files in no group, whatever a pattern says - what Remove from project writes for
+        // a file a pattern gives
+        std::vector<std::string> Exclude;
+        // one line for the Output pane when a change of a project's files wrote something worth saying (a pattern
+        // that brought more files with it, a file put into "exclude", names written as patterns)
+        static std::function<void(const std::string& line)> Said;
+        // every folder's Files from its Entries, asked of the block: when the project is read, after each change
+        // of its entries, and when the window comes forward. True when a folder's files changed.
+        bool ResolveFiles();
+        // a file by its name, whatever else its folder holds (the project made around one file)
+        void AddNamedFile(const std::string& abs, const std::string& folderName);
+        // nothing is written where a pattern already gives the file; a folder no entry covers gets its
+        // pattern; else the file's name (the block's rule, the same in every outlook)
         bool AddFile(const std::string& abs, const std::string& folderName);
         bool RemoveFile(const std::string& abs);
         bool RenameFile(const std::string& oldAbs, const std::string& newAbs);
@@ -235,5 +259,9 @@ namespace GRIDEm { namespace Model {
         Core::JsonPtr rideRead;
         Core::JsonPtr RideFields() const;
         void SaveRide();
+        // the groups and "exclude" as this model holds them, which may be ahead of the .pro on disk
+        Services::BlockEntries Held() const;
+        // the block's answer taken: the entries as they are to be written, the files they give, its line said
+        void Apply(const Services::BlockEntries& answer);
     };
 }}

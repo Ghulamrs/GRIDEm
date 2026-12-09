@@ -14,6 +14,7 @@
 #include "Services/BuildMessage.h"
 #include "Services/Debugger.h"
 #include "Services/GdbDebugger.h"
+#include "Platform/Paths.h"
 #include "Services/MacroExpander.h"
 #include "Services/RideToolchain.h"
 
@@ -193,6 +194,8 @@ static BuildMessagePtr Parse(const std::string& line)
             " \"configurations\": { \"Debug|TMS320C6747\": {} } }\n");
     setenv("C90", (tools + "/c90").c_str(), 1);
     setenv("ASM6X", (tools + "/asm6x").c_str(), 1);
+    // GRIDEm's own planner, which still builds CCS and Visual Studio projects: a .pro goes to the block otherwise
+    setenv("GRIDE_OLD_PLANNER", "1", 1);
 
     Model::GrideProjectPtr p = Model::GrideProject::Load(dir + "/p/p.pro");
     Settings::GrideSettingsPtr settings = Settings::GrideSettings::FromJson(Core::JsonValue::MakeObject());
@@ -213,6 +216,7 @@ static BuildMessagePtr Parse(const std::string& line)
     Services::BuildSummaryPtr s = engine.RunBatch(std::vector<Services::BuildRequestPtr>(1, r));
     unsetenv("C90");
     unsetenv("ASM6X");
+    unsetenv("GRIDE_OLD_PLANNER");
     std::string all;
     for (const std::string& l : output) all += l + "\n";
     size_t a = all.find("a.c  ->"), b = all.find("b.c  ->"), c = all.find("c.c  ->");
@@ -424,9 +428,14 @@ static BuildMessagePtr Parse(const std::string& line)
 
 
 // a C++ program for macOS is linked by the host C++ driver, so the C++ runtime is there
-// (regression: linked with cc, compilerpp missed operator new, the RTTI vtables, __gxx_personality_v0)
+// (regression: linked with cc, compilerpp missed operator new, the RTTI vtables, __gxx_personality_v0).
+// The block plans it: toolchain.json's cxxLinker is the Mac's linker role, and cpp11 is Tools/build-toolchain.sh's
 - (void)testCxxProgramForTheMacLinksTheCxxRuntime
 {
+    std::string cpp11 = std::string(GRIDEM_SOURCE_ROOT) + "/build/toolchain/bin/cpp11.exe";
+    if (!Platform::Paths::IsFile(cpp11)) XCTSkip(@"cpp11 is not built here (Tools/build-toolchain.sh)");
+    setenv("CPP11", cpp11.c_str(), 1);
+    setenv("GRIDE_TOOLCHAIN", (std::string(GRIDEM_SOURCE_ROOT) + "/Resources/toolchain.json").c_str(), 1);
     std::string dir = GRCopyFixture("samples/cxxlink");
     Model::GrideProjectPtr p = Model::GrideProject::Load(dir + "/cxxlink.pro");
     Settings::GrideSettingsPtr settings = Settings::GrideSettings::FromJson(Core::JsonValue::MakeObject());
@@ -451,7 +460,9 @@ static BuildMessagePtr Parse(const std::string& line)
     if (all.find("cpp11 not found") != std::string::npos) XCTSkip(@"cpp11 is not installed here");
     XCTAssertTrue(all.find("Undefined symbols") == std::string::npos, @"%s", all.c_str());
     XCTAssertTrue(s && s->Ok(), @"%s", all.c_str());
-    XCTAssertTrue(all.find("linked with c++") != std::string::npos, @"%s", all.c_str());
+    XCTAssertTrue(all.find("cxxLinker") != std::string::npos, @"%s", all.c_str());
+    unsetenv("CPP11");
+    unsetenv("GRIDE_TOOLCHAIN");
 }
 
 @end

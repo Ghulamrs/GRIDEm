@@ -56,14 +56,17 @@ namespace GRIDEm { namespace Settings {
         bool SaveBeforeBuild;
         bool JumpToFirstError;        // a failed build puts the caret on its first error (RIDE)
         bool AskNativeTools;          // RIDE's askNative: offer the vendor's assembler/linker when the project's own fail
+        bool ShowCommandLines;        // each tool's whole command line in the Output pane (the build's log has them always)
+        bool TreatCAsCpp;             // in a C++ project a .c file is a C++ source: cpp11 compiles it (GRIDEd, 2026-12-02)
+        bool StepIntoRuntime;         // a step into may stop in GRIDE's runtime's sources; off: stepped over
         bool RunInIde;                // Start Without Debugging runs in the Output pane (RIDE); off: Terminal
         int BuildJobs;                // files compiled at once: 0 one per processor, 1 one at a time
         std::string DefaultProjectLocation;
         std::string CcsToolRoot;      // value of ${CG_TOOL_ROOT} for CCS imports
         std::string HelpDirectory;
         std::string RideRoot;         // RIDE's installation (its bin folder, or the folder above it)
-        std::string RideIncludeDir;   // "include": cpp11's headers, relative to the installation
-        std::string RideLibDir;       // "lib": c90's headers
+        std::string RideIncludeDir;   // "include": an earlier installation's cpp11 headers, relative to the installation (now include/c++, include/c, include/win)
+        std::string RideLibDir;       // "lib": an earlier installation's c90 headers (now include/c)
         std::string Vcvars;           // "vcvars": Windows only, kept and written back
         std::string TiCompilerDir;    // "ti": TI's C6000 compiler directory
         std::string TiLibDir;         // "tilib": a second directory with rts6740_elf_eh.lib

@@ -85,7 +85,7 @@ The C++ layers build into a static library, `libgride.a`, with no AppKit in it. 
 | Model | `GrideProject`, `ProjectFolder`, `CcsInfo`, `VsInfo` | same | the same `.pro` JSON, written byte-compatible |
 | | `BuildConfiguration` | same | |
 | | `Workspace` (`.grws`) | same | breakpoints keyed by relative path, so they carry across machines |
-| | `CcsReading`, `CcsProjectReader` | same | TI's option tables from `Resources/lib/ccs/*.tsv` |
+| | `CcsReading`, `CcsProjectReader` | same | TI's option tables from `Resources/share/ccs/*.tsv` (toolchain.json's `definitionsDir`) |
 | | `VsSolution`, `VsProjectReader` | same | read and shown; builds use GRIDE's toolchain. A part set to `cl` is reported as "Microsoft's compiler: Windows only". |
 | Settings | `GrideSettings` + `EnvironmentSettings`, `LanguageSettings`, `ConverterSettings`, `LayoutSettings`, `RecentList`, `ExternalTool` | same | the same `gride.settings.json`; Windows-only keys (`vcvars`) kept and written back untouched |
 | | `ToolchainDefinitions` (+ Tool/Session/Library/CompilerOption definitions) | same | **the same `toolchain.json` format**, shipped plus user overlay, merged field by field |
@@ -251,11 +251,13 @@ GRIDEd's command ids are kept as the single command table, so a command keeps it
 
 ```
 GRIDEm.app/Contents/
-  MacOS/      GRIDEm, c90, cpp11, shalimar, c2s, asm6x, lnk6x, sim6747, vm6747, masm, link
-  Resources/  toolchain.json, lib/ (rts6x-tms6747, shalimar runtimes, ccs/*.tsv), docs/, help/, samples/
+  MacOS/      GRIDEm, c90, cpp11, shalimar, c2s, asm6x, lnk6x, sim6747, vm6747, masm, link,
+              include -> ../Resources/include, lib -> ../Resources/lib (the compilers look beside themselves)
+  Resources/  toolchain.json, include/ (c, c++, win), lib/ (tms6747/, shalimar's host runtimes),
+              share/ccs/*.tsv, docs/, help/, samples/
 ```
 
-- The tools come from `../GRIDE1/toolchain/`, built for macOS into GRIDEm's own build folder, so nothing is written inside GRIDE1. GRIDE1's copy of the toolchain leaves out the tools' Makefiles (`installer/macos/README.md`). They come back first, from the tool repositories under `Developer/Claude`.
+- The tools come from GRIDE1's `toolchain/` (the parent folder since 2026-11-05, when GRIDEm moved into GRIDE1; `../GRIDE1/` before), built for macOS into GRIDEm's own build folder, so nothing is written inside GRIDE1. GRIDE1's copy of the toolchain leaves out the tools' Makefiles (`installer/macos/README.md`). They come back first, from the tool repositories under `Developer/Claude`.
 - `installer/macos/build-pkg.sh` then packages GRIDEm.app instead of RIDE's editor. It is signed ad hoc to start with, and with a Developer ID once one is chosen.
 
 ---

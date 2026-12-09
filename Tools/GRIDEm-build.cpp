@@ -6,7 +6,11 @@
 //  the Output pane (Build) shows them.
 //
 //    GRIDEm-build <path> [--config Debug|Release] [--target <name>]
-//                        [--clean | --rebuild] [--project <name>]
+//                        [--clean | --rebuild | --dry | --compile <file> | --preprocess <file>]
+//                        [--project <name>]
+//
+//  --dry is Build > Dry Run (every command of a full build, nothing run); --compile is Build >
+//  Compile of one file, --preprocess Build > Preprocess File (the .pp beside the objects).
 //
 //  The settings are the window's (gride.settings.json); toolchain.json is the
 //  shipped one, or the one $GRIDE_TOOLCHAIN names. The exit code is 0 when the
@@ -23,6 +27,7 @@
 #include "../Sources/Services/BuildEngine.h"
 #include "../Sources/Settings/GrideSettings.h"
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <string>
 #include <vector>
@@ -32,7 +37,8 @@ using namespace GRIDEm;
 static void Usage()
 {
     std::printf("usage: GRIDEm-build <workspace|project> [--config Debug|Release] [--target <name>]\n"
-                "                    [--clean | --rebuild] [--project <name>]\n"
+                "                    [--clean | --rebuild | --dry | --compile <file> | --preprocess <file>]\n"
+                "                    [--project <name>]\n"
                 "  <name> of a target: Windows, Linux, macOS, TMS320C6747\n");
 }
 
@@ -42,6 +48,8 @@ static Model::WorkspacePtr Open(const std::string& path, const Settings::GrideSe
     std::string ext = Core::StringUtil::ToLower(Platform::Paths::Extension(path));
     std::string cg = settings->Env->CcsCompilerRoot();
     if (ext == ".grws") return Model::Workspace::Load(path, cg);
+    // a Code Composer Studio 3.x project, read by the block as the .pro it means
+    if (ext == ".pjt") return Model::Workspace::ForSingleProject(Model::GrideProject::Load(path));
     if (ext == ".pro")
     {
         // GRIDE 2.0's .pro for a Visual Studio project: its solution, with the compiler and arguments the .pro gives
@@ -74,8 +82,9 @@ static Model::WorkspacePtr Open(const std::string& path, const Settings::GrideSe
 
 int main(int argc, char** argv)
 {
-    std::string path, config, target, projectName;
+    std::string path, config, target, projectName, single;
     Services::BuildAction action = Services::BuildAction::Build;
+    bool dry = false, preprocess = false;
     for (int i = 1; i < argc; i++)
     {
         std::string a = argv[i];
@@ -88,6 +97,13 @@ int main(int argc, char** argv)
         }
         else if (a == "--clean") action = Services::BuildAction::Clean;
         else if (a == "--rebuild") action = Services::BuildAction::Rebuild;
+        else if (a == "--dry") dry = true;
+        else if ((a == "--compile" || a == "--preprocess") && i + 1 < argc)
+        {
+            action = Services::BuildAction::CompileFile;
+            single = Platform::Paths::FullPath(argv[++i]);
+            preprocess = a == "--preprocess";
+        }
         else if (a == "--help" || a == "-h") { Usage(); return 0; }
         else if (!a.empty() && a[0] == '-') { std::fprintf(stderr, "unknown option %s\n", a.c_str()); Usage(); return 2; }
         else path = a;
@@ -114,7 +130,13 @@ int main(int argc, char** argv)
         for (const std::string& line : p->ImportReportLines()) std::printf("%s\n", line.c_str());
 
     Services::BuildRequestPtr r = std::make_shared<Services::BuildRequest>();
-    if (projectName.empty()) r->Projects = w->BuildOrder();
+    if (!single.empty())
+    {
+        Model::GrideProjectPtr p = w->FindProjectForFile(single);
+        if (!p) { std::fprintf(stderr, "%s is not part of any project in %s\n", single.c_str(), path.c_str()); return 2; }
+        r->Projects.push_back(p);
+    }
+    else if (projectName.empty()) r->Projects = w->BuildOrder();
     else
     {
         Model::GrideProjectPtr p = w->FindProject(projectName);
@@ -124,7 +146,20 @@ int main(int argc, char** argv)
     r->Config = config.empty() ? w->ActiveConfig : config;
     r->TargetKind = target.empty() ? w->ActiveTarget : Core::TargetInfo::Parse(target);
     r->Action = action;
+    r->SingleFile = single;
+    r->DryRun = dry;
     r->WorkspaceDir = w->Directory();
+    std::string pp;
+    if (preprocess)
+    {
+        // as the window's Preprocess File: GRIDE_PREPROCESS_DIR names the objects' folder for the compiler
+        Model::GrideProjectPtr p = r->Projects[0];
+        std::string dir = p->ToAbsolute(p->GetConfiguration(r->Config, r->TargetKind)->ObjDir);
+        Platform::Paths::CreateDirectories(dir);
+        pp = Platform::Paths::Combine(dir, Platform::Paths::FileNameWithoutExtension(single) + ".pp");
+        if (Platform::Paths::IsFile(pp)) Platform::Paths::DeleteFile(pp);
+        setenv("GRIDE_PREPROCESS_DIR", dir.c_str(), 1);
+    }
 
     Services::BuildEngine engine(settings);
     engine.OnOutput = [](const std::string& line) { std::printf("%s\n", line.c_str()); std::fflush(stdout); };
@@ -132,5 +167,7 @@ int main(int argc, char** argv)
     Services::BuildSummaryPtr s = engine.RunBatch(one);
     if (!s) return 1;
     std::printf("%d error(s), %d warning(s)\n", s->Errors(), s->Warnings());
+    if (preprocess)
+        std::printf(Platform::Paths::IsFile(pp) ? "preprocessed: %s\n" : "no preprocessed file was written: %s\n", pp.c_str());
     return s->Ok() ? 0 : 1;
 }

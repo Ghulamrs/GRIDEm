@@ -78,7 +78,7 @@ namespace GRIDEm { namespace Services {
     // ---- BuildSummary --------------------------------------------------------------
     BuildSummary::BuildSummary()
         : Succeeded(0), Failed(0), UpToDate(0), Skipped(0), Cancelled(false), ElapsedSeconds(0.0),
-          Action(BuildAction::Build), errors(0), warnings(0) {}
+          Action(BuildAction::Build), DryRun(false), errors(0), warnings(0) {}
 
     BuildMessagePtr BuildSummary::FirstError() const
     {
@@ -105,7 +105,8 @@ namespace GRIDEm { namespace Services {
     // ---- BuildEngine: public -------------------------------------------------------
     BuildEngine::BuildEngine(const Settings::GrideSettingsPtr& s)
         : settings(s), placedError(false), codeViewWarned(false), codeViewMissing(false), ownCodeView(false),
-          clSettingsSaid(false), rideHeadersSaid(false), crtSaid(false), toolLines(0), toolHidden(0), busy(false)
+          clSettingsSaid(false), rideHeadersSaid(false), crtSaid(false), toolLines(0), toolHidden(0), busy(false), dry(false),
+          logWriter(nullptr), logStartWall(0)
     {
         runner.OnLine = [this](const std::string& line) { OnToolLine(line); };
     }
@@ -114,6 +115,7 @@ namespace GRIDEm { namespace Services {
     {
         Cancel();
         if (worker.joinable()) worker.join();
+        if (logWriter) std::fclose(logWriter);
     }
 
     void BuildEngine::Cancel()
@@ -286,8 +288,131 @@ namespace GRIDEm { namespace Services {
 
     void BuildEngine::Keep(const std::string& s)
     {
-        std::lock_guard<std::mutex> hold(linesLock);
-        projectLines.push_back(s);
+        {
+            std::lock_guard<std::mutex> hold(linesLock);
+            projectLines.push_back(s);
+        }
+        Log(s);
+    }
+
+    // ---- the project build's log, <obj folder>/<project>.build.log, whatever the Output pane shows ----------
+    // The lines of the build, each tool's command line as it ran (> ...), the folder it ran in, the variables
+    // GRIDE set for it, all it wrote and its exit code. Opened when the first tool runs, so a build with nothing
+    // to do keeps the last one's; a log that cannot be written is let go - it never stops a build.
+    void BuildEngine::PrepareLog(const GrideProjectPtr& p, const std::string& objDir)
+    {
+        if (!logPath.empty()) return;       // the native tools' build again: the same log goes on
+        logPath = Paths::Combine(objDir, p->Name + ".build.log");
+        logStart = std::chrono::steady_clock::now();
+        logStartWall = std::time(nullptr);
+        loggedEnvironment.clear();
+    }
+
+    void BuildEngine::OpenLog()
+    {
+        if (logWriter || logPath.empty()) return;
+        std::vector<std::string> before;
+        {
+            std::lock_guard<std::mutex> hold(linesLock);
+            before = projectLines;
+        }
+        std::lock_guard<std::mutex> hold(logLock);
+        logWriter = std::fopen(logPath.c_str(), "w");
+        if (!logWriter) { logPath.clear(); return; }
+        char when[32];
+        std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", std::localtime(&logStartWall));
+        std::fprintf(logWriter, "GRIDE build log, %s\n", when);
+        std::fprintf(logWriter, "Each tool's command line as GRIDE ran it (> ...), the folder it ran in, the variables GRIDE set for it, all it wrote, its exit code.\n\n");
+        for (const std::string& l : before) std::fprintf(logWriter, "%s\n", l.c_str());
+        std::fflush(logWriter);
+    }
+
+    void BuildEngine::Log(const std::string& s)
+    {
+        std::lock_guard<std::mutex> hold(logLock);
+        if (!logWriter) return;
+        std::fprintf(logWriter, "%s\n", s.c_str());
+        std::fflush(logWriter);
+    }
+
+    // a tool's command line before it runs: in the Output pane when Settings asks for it, always in the log -
+    // with the variables GRIDE sets that differ from the command before's, the others named
+    void BuildEngine::ShowCommand(const std::string& command, const std::string& workDir, const ToolRunOptions& options)
+    {
+        toolCommand = command;
+        if (settings->Env->ShowCommandLines && OnOutput) OnOutput("> " + command);
+        OpenLog();
+        if (!logWriter) return;
+        Log("> " + command);
+        Log("  in " + workDir);
+        if (!StringUtil::IsNullOrWhiteSpace(options.SetupScript))
+            Log("  through cmd.exe, after: call " + StringUtil::Trim(options.SetupScript));
+        std::vector<std::string> same;
+        for (const std::string& v : options.Environment)
+        {
+            if (std::find(loggedEnvironment.begin(), loggedEnvironment.end(), v) == loggedEnvironment.end())
+                Log("  set " + v);
+            else
+            {
+                size_t eq = v.find('=');
+                same.push_back(eq != std::string::npos && eq > 0 ? v.substr(0, eq) : v);
+            }
+        }
+        if (!same.empty()) Log("  set as before: " + StringUtil::Join(", ", same));
+        loggedEnvironment = options.Environment;
+    }
+
+    static std::string Seconds(double s)
+    {
+        char b[32];
+        std::snprintf(b, sizeof b, "%.2f", s);
+        return b;
+    }
+
+    void BuildEngine::LogExit(int rc, double seconds)
+    {
+        std::string what = rc == ToolRunner::ExitStartFailed ? " - not started" : rc == ToolRunner::ExitCancelled ? " - cancelled" : "";
+        Log("  exit code " + std::to_string(rc) + what + " (" + Seconds(seconds) + " s)");
+    }
+
+    // the project build's last line in its log, which is then closed
+    void BuildEngine::EndLog(int result)
+    {
+        if (logWriter)
+        {
+            std::string how = result > 0 ? "built" : result == 0 ? "up to date" : result == -2 ? "skipped"
+                            : runner.Cancelled() ? "cancelled" : "failed";
+            double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - logStart).count();
+            Log("------ " + how + ", " + Seconds(took) + " s ------");
+        }
+        std::lock_guard<std::mutex> hold(logLock);
+        if (logWriter) std::fclose(logWriter);
+        logWriter = nullptr;
+        logPath.clear();
+    }
+
+    // a command of a dry run, written whole: each variable it is given said once (again when its value
+    // changes), then the line
+    void BuildEngine::DryCommand(const std::string& command, const std::string&, const ToolRunOptions& options)
+    {
+        if (!StringUtil::IsNullOrWhiteSpace(options.SetupScript))
+            Say("      through cmd.exe, after: call " + StringUtil::Trim(options.SetupScript));
+        for (const std::string& v : options.Environment)
+        {
+            if (std::find(dryEnvironment.begin(), dryEnvironment.end(), v) != dryEnvironment.end()) continue;
+            dryEnvironment.push_back(v);
+            Say("      set " + v);
+        }
+        Say("      " + command);
+    }
+
+    // a file a build would write for a tool (the C6747's linker command file): named, and its lines shown
+    void BuildEngine::DryFile(const std::string& file, const std::string& text)
+    {
+        Say("writes        " + file);
+        std::string t = StringUtil::Replace(text, "\r", "");
+        while (!t.empty() && t[t.size() - 1] == '\n') t.erase(t.size() - 1);
+        for (const std::string& line : StringUtil::Split(t, '\n')) Say("      | " + line);
     }
 
     bool BuildEngine::OutputHas(const std::string& part)
@@ -317,9 +442,13 @@ namespace GRIDEm { namespace Services {
                              const std::string& source, const std::string& toolName, const std::string& targetName,
                              bool rideTool)
     {
+        if (dry) { DryCommand(command, workDir, ToolOptions(options, rideTool)); return 0; }
         BeginTool(source, toolName);
         ToolRunOptions o = ToolOptions(options, rideTool);
+        ShowCommand(command, workDir, o);
+        std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
         int rc = runner.Run(command, workDir, &o);
+        LogExit(rc, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
         EndTool(rc, source, toolName, targetName);
         return rc;
     }
@@ -336,8 +465,19 @@ namespace GRIDEm { namespace Services {
                 summary->Count(m);
                 if (OnMessage) OnMessage(m);
             }
+        // a tool that failed: the command it was given, beneath what it said, unless the pane showed it before
+        // it ran (Settings); the log has it either way
+        if (rc != 0 && rc != ToolRunner::ExitCancelled && !settings->Env->ShowCommandLines && !toolCommand.empty() && OnOutput)
+        {
+            OnOutput("[" + toolName + " returned " + std::to_string(rc) + " - its command line:]");
+            OnOutput("> " + toolCommand);
+        }
         if (rc == ToolRunner::ExitStartFailed)
             Report(Severity::Error, source, toolName + " could not be run - name it under Settings > Toolchains > " + targetName + ", or put it on PATH");
+        // a tool that failed and said nothing the list could read gets a row, under the file it was given
+        else if (rc != 0 && rc != ToolRunner::ExitCancelled && r && !r->First)
+            Report(Severity::Error, source, toolName + " stopped with code " + std::to_string(rc) +
+                   " and no message the list could place - the Output pane has what it said");
     }
 
     void BuildEngine::OnToolLine(const std::string& line)
@@ -365,6 +505,7 @@ namespace GRIDEm { namespace Services {
 
     void BuildEngine::Report(Severity sev, const std::string& file, const std::string& text)
     {
+        if (dry) { Say((sev == Severity::Error ? "error         " : sev == Severity::Warning ? "warning       " : "note          ") + text); return; }
         BuildMessagePtr m = std::make_shared<BuildMessage>();
         m->Sev = sev;
         m->File = file;
@@ -407,7 +548,9 @@ namespace GRIDEm { namespace Services {
         for (ToolPass& pass : step->Passes)
         {
             into = &pass.Lines;
+            std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
             pass.Code = r.Run(pass.Command, workDir, &pass.Options);
+            pass.Took = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
             pass.Ran = true;
             if (pass.Code != 0)
             {
@@ -432,6 +575,16 @@ namespace GRIDEm { namespace Services {
     // the others. -1 when one failed or the build was cancelled, else 0.
     int BuildEngine::RunSteps(const std::vector<CompileStepPtr>& steps, const std::string& workDir)
     {
+        if (dry)
+        {
+            for (const CompileStepPtr& step : steps)
+                for (const ToolPass& pass : step->Passes)
+                {
+                    for (const std::string& s : pass.Before) Say(s);
+                    DryCommand(pass.Command, workDir, pass.Options);
+                }
+            return 0;
+        }
         int jobs = Jobs();
         std::vector<CompileStepPtr> order = steps;
         std::stable_sort(order.begin(), order.end(),
@@ -477,9 +630,11 @@ namespace GRIDEm { namespace Services {
             for (const std::string& s : pass.Before) Say(s);
             if (!pass.Ran) return -1;
             BeginTool(pass.Source, pass.ToolName);
+            ShowCommand(pass.Command, currentWorkDir, pass.Options);
             writes = pass.Echo;
             for (const std::string& line : pass.Lines) OnToolLine(line);
             writes.clear();
+            LogExit(pass.Code, pass.Took);
             EndTool(pass.Code, pass.Source, pass.ToolName, pass.TargetName);
             if (pass.Code == 0) continue;
             failedStep = pass.Step;
@@ -544,8 +699,10 @@ namespace GRIDEm { namespace Services {
                     clSettingsSaid = false;
                     rideHeadersSaid = false;
                     crtSaid = false;
-                    int result = BuildProject(p, r, false);
-                    if (result == -1 && !runner.Cancelled()) result = NativeFallback(p, r);
+                    dry = r->DryRun;
+                    int result = dry ? DryOne(p, r) : BuildOne(p, r, false);
+                    if (result == -1 && !runner.Cancelled() && !dry) result = NativeFallback(p, r);
+                    EndLog(result);
                     if (result > 0) summary->Succeeded++;
                     else if (result == 0) summary->UpToDate++;
                     else if (result == -2) summary->Skipped++;
@@ -556,12 +713,22 @@ namespace GRIDEm { namespace Services {
         catch (const std::exception& ex)
         {
             Report(Severity::Error, std::string(), std::string("internal build error: ") + ex.what());
+            EndLog(-1);
             summary->Failed++;
         }
         summary->Cancelled = runner.Cancelled();
         summary->ElapsedSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         currentProject = nullptr;
 
+        summary->DryRun = first->DryRun;
+        dry = false;
+        if (first->DryRun)
+        {
+            Say("========== DRY RUN ONLY: nothing was built ==========");
+            busy = false;
+            if (OnFinished) OnFinished(summary);
+            return;
+        }
         std::string verb = ActionName(first->Action);
         if (summary->Cancelled) Say("========== " + verb + " cancelled ==========");
         else Say("========== " + verb + ": " + std::to_string(summary->Succeeded) + " succeeded, " +
@@ -624,7 +791,7 @@ namespace GRIDEm { namespace Services {
         if (!Asker(question)) return -1;
         Say("building again with " + theirs + " in place of the project's " + ours + ", as asked");
         failedStep.clear();
-        int again = BuildProject(p, r, true);
+        int again = BuildOne(p, r, true);
         Say(again > 0 ? "[built with " + theirs + ", not GRIDE's " + ours + "]"
                       : "[not built: " + theirs + " failed as well]");
         return again;
@@ -812,8 +979,9 @@ namespace GRIDEm { namespace Services {
     int BuildEngine::BuildProject(const GrideProjectPtr& p, const BuildRequestPtr& r, bool native)
     {
         Target t = r->TargetKind;
-        Say("------ " + ActionName(r->Action) + " started: Project " + p->Name + ", Configuration " + r->Config + " | " +
-            TargetInfo::Name(t) + " ------");
+        if (!dry)
+            Say("------ " + ActionName(r->Action) + " started: Project " + p->Name + ", Configuration " + r->Config + " | " +
+                TargetInfo::Name(t) + " ------");
 
         if (!p->SupportsTarget(t))
         {
@@ -860,8 +1028,11 @@ namespace GRIDEm { namespace Services {
         {
             // OutDir "." or "../" would otherwise empty the project (or a parent) folder
             if (!CanClean(p, objDir, "object") || !CanClean(p, outDir, "output")) return -1;
-            CleanDir(objDir);
-            if (!PathUtil::SamePath(objDir, outDir)) CleanDir(outDir);
+            if (!dry)
+            {
+                CleanDir(objDir);
+                if (!PathUtil::SamePath(objDir, outDir)) CleanDir(outDir);
+            }
             if (r->Action == BuildAction::Clean) return 1;
         }
 
@@ -869,9 +1040,10 @@ namespace GRIDEm { namespace Services {
         const std::string dirs[] = { outDir, objDir };
         for (const std::string& dir : dirs)
         {
-            std::string why = Unwritable(dir);
+            std::string why = dry ? std::string() : Unwritable(dir);     // the probe makes the folder: not in a dry run
             if (!why.empty()) { Report(Severity::Error, std::string(), why); return -1; }
         }
+        if (!dry) PrepareLog(p, objDir);
 
         MacroExpander mx = BaseMacros(p, cfg, tc, r);
         std::vector<std::string> objects;
@@ -1212,7 +1384,7 @@ namespace GRIDEm { namespace Services {
         Say("$ linking with " + ld.Name);
         Say("[LINK] " + PathUtil::MakeRelative(p->ProjectDir(), program));
         if (RunTool(mx.Expand(ld.Cmd), p->ProjectDir(), run, std::string(), ld.Name, tc->Name(), false) != 0) return -1;
-        Say("[built " + program + "]");
+        Say(dry ? "would build   " + program : "[built " + program + "]");
         return 0;
     }
 
@@ -1277,7 +1449,7 @@ namespace GRIDEm { namespace Services {
                 if (!theirs.empty())
                 {
                     std::string into = Paths::Combine(objDir, "shmrt");
-                    PathUtil::EnsureDirectory(into);
+                    if (!dry) PathUtil::EnsureDirectory(into);
                     Step as = AssemblerFor(tc, cfg->TargetKind, debug, native, RideTool::Shalimar);
                     mx.Set(as.Macro, as.Path);
                     for (const std::string& leaf : Paths::ListFiles(theirs))
@@ -1287,7 +1459,8 @@ namespace GRIDEm { namespace Services {
                         std::string copy = Paths::Combine(into, leaf);
                         std::string obj = Paths::ChangeExtension(copy, tc->ObjExt);
                         std::string error;
-                        if (!Paths::CopyFile(s, copy, error)) throw std::runtime_error(error);
+                        if (dry) Say("copies        " + s + "  ->  " + copy);
+                        else if (!Paths::CopyFile(s, copy, error)) throw std::runtime_error(error);
                         mx.Set("AsmFile", copy);
                         mx.Set("ObjFile", obj);
                         if (RunTool(mx.Expand(as.Cmd), p->ProjectDir(), run, copy, as.Name, tc->Name(), false) != 0)
@@ -1311,7 +1484,8 @@ namespace GRIDEm { namespace Services {
             {
                 cmdFile = Paths::Combine(objDir, name);
                 std::string error;
-                if (!Paths::WriteFile(cmdFile, text, error)) throw std::runtime_error(error);
+                if (dry) DryFile(cmdFile, text);
+                else if (!Paths::WriteFile(cmdFile, text, error)) throw std::runtime_error(error);
             }
         }
         mx.Set("LinkerCmd", cmdFile);
@@ -1338,7 +1512,7 @@ namespace GRIDEm { namespace Services {
             Say(ld.Name + " did not link it - see its messages above");
             return -1;
         }
-        Say("[linked " + program + "]");
+        Say(dry ? "would build   " + program : "[linked " + program + "]");
         return 0;
     }
 
@@ -1404,6 +1578,9 @@ namespace GRIDEm { namespace Services {
             flags = StringUtil::Join(" ", kept);
         }
         mx.Set("ArchFlag", RideToolchain::ArchFlag(tool, cfg->TargetKind));
+        // a .c that is C++ here (Treat .c as .cpp): cpp11 goes by the name unless told
+        if (tool == RideTool::Cpp11 && lang == Language::Cpp11 && StringUtil::EqualsIgnoreCase(Paths::Extension(mx.Get("Source")), ".c"))
+            flags = StringUtil::Trim(flags + " -xc++");
         mx.Set("ConfigFlags", flags);
         mx.Set("AsmSyntaxFlag", RideToolchain::AssemblerFlag(tool, cfg->TargetKind, debug && !noLineTable,
                                                              !StringUtil::IsNullOrWhiteSpace(tc->Assembler)));
@@ -1581,5 +1758,321 @@ namespace GRIDEm { namespace Services {
         for (const std::string& leaf : Paths::ListFiles(dir))
             if (Paths::DeleteFile(Paths::Combine(dir, leaf))) n++;
         Say("Cleaned " + std::to_string(n) + " file(s) in " + dir);
+    }
+
+    // =====================================================================================================
+    //  The block (common/compile, common/Common_Compilation_Design.md): as in GRIDEd since 2026-11-13, it
+    //  plans Build, Rebuild, Clean and Compile File of a GRIDE project, and GRIDEm runs its steps and prints
+    //  its log. BuildProject is GRIDEm's own planner, which still builds what the block does not plan - CCS and
+    //  Visual Studio projects, a lone file, Assemble Only, Link Only - and any target whose toolchain page is
+    //  changed from its defaults (the block reads no template from the settings: design D5).
+    // =====================================================================================================
+
+    std::string BuildEngine::OutlookWord()
+    {
+        // the bundle's own number (Contents/Info.plist's CFBundleShortVersionString), as GRIDEd says its own
+        static std::string word;
+        if (!word.empty()) return word;
+        word = "GRIDEm";
+        std::string plist = Paths::Combine(Paths::DirectoryName(Paths::AppDirectory()), "Info.plist"), text, error;
+        if (Paths::ReadFile(plist, text, error))
+        {
+            size_t k = text.find("CFBundleShortVersionString");
+            size_t a = k == std::string::npos ? k : text.find("<string>", k);
+            size_t b = a == std::string::npos ? a : text.find("</string>", a);
+            if (b != std::string::npos) word += " " + text.substr(a + 8, b - a - 8);
+        }
+        return word;
+    }
+
+    int BuildEngine::BuildOne(const GrideProjectPtr& p, const BuildRequestPtr& r, bool native)
+    {
+        std::string why = WhyNotBlock(p, r);
+        if (why.empty()) return BuildByBlock(p, r, native);
+        if (why != " ") Say("[" + why + " - this build is planned by GRIDEm's own planner, not by the block]");
+        return BuildProject(p, r, native);
+    }
+
+    std::string BuildEngine::WhyNotBlock(const GrideProjectPtr& p, const BuildRequestPtr& r) const
+    {
+        if (r->Action != BuildAction::Build && r->Action != BuildAction::Rebuild && r->Action != BuildAction::Clean &&
+            r->Action != BuildAction::CompileFile) return " ";
+        if (p->IsImported() || (p->IsReadOnly && !StringUtil::EndsWithIgnoreCase(p->FilePath, ".pjt"))) return " ";
+        if (p->FilePath.empty() || !Paths::IsFile(p->FilePath)) return " ";      // a lone file's project is never written
+        // the block reads the one .pro format; GRIDE's older form ("gride", "folders") is written in it at its next save
+        if (!p->IsRide() && !p->IsCcs3()) return p->Name + ".pro is GRIDE's older form, which the block does not read until it is saved";
+        std::string old;
+        if (Paths::GetEnvironment("GRIDE_OLD_PLANNER", old) && !old.empty()) return "GRIDE_OLD_PLANNER is set";
+        ToolchainSettingsPtr tc = settings->Toolchain(r->TargetKind);
+        if (Core::JsonWriter::Write(tc->ToJson()) != Core::JsonWriter::Write(tc->Defaults()->ToJson()))
+            return "Settings > Toolchains > " + tc->Name() + " is changed from its defaults";
+        return std::string();
+    }
+
+    BlockPlanPtr BuildEngine::PlanByBlock(const GrideProjectPtr& p, const BuildRequestPtr& r, bool native)
+    {
+        BlockAction action = r->Action == BuildAction::Rebuild ? BlockAction::Rebuild : r->Action == BuildAction::Clean ? BlockAction::Clean
+                           : r->Action == BuildAction::CompileFile ? BlockAction::CompileFile : BlockAction::Build;
+        return Block::Plan(p->FilePath, r->Config, RideToolchain::Arch(r->TargetKind), action,
+                           r->SingleFile.empty() ? std::string() : Paths::FullPath(r->SingleFile), native,
+                           r->WorkspaceDir, settings->Env->ShowCommandLines, OutlookWord(), settings->FilePath);
+    }
+
+    // the block's lines in the Output pane, as they are; a tool that wrote very much is cut on the screen
+    // (its lines are whole in the log)
+    void BuildEngine::SayLog(const std::vector<std::string>& lines)
+    {
+        int shown = 0;
+        for (const std::string& l : lines)
+            if (++shown <= MaxToolLines + 4) Say(l);
+        if (shown > MaxToolLines + 4)
+            Say("      [" + std::to_string(shown - MaxToolLines - 4) + " more line(s): Build > Show Build Log has them all]");
+    }
+
+    // a step's own lines through the diagnostics reader, for the Issues list and the counts
+    bool BuildEngine::ReadDiagnostics(const BlockStep& step, const std::string& text)
+    {
+        std::string source = step.Kind == "link" || step.Kind == "archive" ? std::string() : step.Source;
+        DiagnosticReader r(currentWorkDir, currentPattern, source, step.Tool);
+        size_t at = 0;
+        while (at <= text.size())
+        {
+            size_t nl = text.find('\n', at);
+            if (nl == std::string::npos) nl = text.size();
+            std::string l = text.substr(at, nl - at);
+            at = nl + 1;
+            if (!l.empty() && l.back() == '\r') l.pop_back();
+            if (l.empty()) continue;
+            BuildMessagePtr m = r.Feed(l);
+            if (!m) continue;
+            if (currentProject) m->Project = currentProject->Name;
+            if (m->Sev == Severity::Error && m->Line > 0 && !m->File.empty()) placedError = true;
+            summary->Count(m);
+            if (OnMessage) OnMessage(m);
+        }
+        return r.First != nullptr;
+    }
+
+    // returns 1 = built, 0 = up to date, -1 = failed, -2 = skipped - as BuildProject
+    int BuildEngine::BuildByBlock(const GrideProjectPtr& p, const BuildRequestPtr& r, bool native)
+    {
+        Say("------ " + ActionName(r->Action) + " started: Project " + p->Name + ", Configuration " + r->Config + " | " +
+            TargetInfo::Name(r->TargetKind) + " ------");
+        currentWorkDir = p->ProjectDir();
+        currentPattern = nullptr;
+        BlockPlanPtr plan = PlanByBlock(p, r, native);
+        // what the block found: into the Issues list here; the log's head prints the same lines
+        for (const BlockProblem& pr : plan->Problems)
+        {
+            if (pr.Severity == "note") continue;
+            BuildMessagePtr m = std::make_shared<BuildMessage>();
+            m->Sev = pr.Severity == "error" ? Severity::Error : Severity::Warning;
+            m->File = pr.File; m->Text = pr.Text; m->Project = p->Name;
+            summary->Count(m->Sev);
+            if (OnMessage) OnMessage(m);
+        }
+        if (!plan->Runnable) { SayLog(plan->Begin()); SayLog(plan->End(0)); failedStep = "plan"; return -1; }
+        if (plan->Steps.empty() && plan->Cleans.empty())
+        {
+            // nothing to do: a project that builds for another target, a library, an emulateOnly project
+            for (const std::string& l : plan->Begin()) Say(l);
+            return plan->Problems.empty() ? 1 : -2;
+        }
+        for (const std::string& dir : plan->Cleans) CleanDir(dir);
+        if (r->Action == BuildAction::Clean) return 1;
+
+        std::chrono::steady_clock::time_point took = std::chrono::steady_clock::now();
+        plan->WriteFiles();
+        SayLog(plan->Begin());
+        int result = RunBlockSteps(*plan);
+        plan->SaveStamps();
+        if (runner.Cancelled()) return -1;
+        SayLog(plan->End(std::chrono::duration<double>(std::chrono::steady_clock::now() - took).count()));
+        if (result < 0) return -1;
+        summary->Program = plan->Program;
+        return result;
+    }
+
+    // The steps wave by wave: within a wave, Jobs() at a time; each asked whether it is up to date when its
+    // wave begins, and read back in the plan's order, so the Output pane, the Issues list and the log are
+    // what one tool after another gave. The first step to fail stops the rest. 1 when something ran, 0 when
+    // every step was up to date, -1 when one failed or was cancelled.
+    int BuildEngine::RunBlockSteps(BlockPlan& plan)
+    {
+        struct Worker
+        {
+            Worker() : Code(0), Seconds(0), Started(false), Done(false) {}
+            int Code;
+            double Seconds;
+            bool Started;
+            std::atomic<bool> Done;
+            std::mutex textLock;
+            std::string Text;
+        };
+        int n = (int)plan.Steps.size(), jobs = Jobs(), at = 0;
+        bool anyRan = false;
+        while (at < n)
+        {
+            int end = at;
+            while (end < n && plan.Steps[end].Wave == plan.Steps[at].Wave) end++;
+            std::vector<std::shared_ptr<Worker>> pool;
+            for (int i = at; i < end; i++)
+                pool.push_back(plan.IsUpToDate(i) ? nullptr : std::make_shared<Worker>());
+            std::vector<std::thread> threads;
+            int read = at, started = at;
+            bool failed = false;
+            for (;;)
+            {
+                while (!failed && read < end && (!pool[read - at] || pool[read - at]->Done))
+                {
+                    std::shared_ptr<Worker> w = pool[read - at];
+                    if (!w) SayLog(plan.UpToDate(read));
+                    else
+                    {
+                        anyRan = true;
+                        const BlockStep& step = plan.Steps[read];
+                        std::string text = w->Text;
+                        bool placed = ReadDiagnostics(step, text);
+                        // a step that failed with nothing the list could read still gets its row
+                        if (w->Code != 0 && w->Code != ToolRunner::ExitCancelled && w->Code != ToolRunner::ExitStartFailed && !placed)
+                            Report(Severity::Error, step.Source, step.Tool + " stopped with code " + std::to_string(w->Code) +
+                                   " and no message the list could place - the Output pane has what it said");
+                        if (w->Code == ToolRunner::ExitStartFailed)
+                        {
+                            text += step.Tool + " could not be run: " + step.Program + "\n";
+                            Report(Severity::Error, step.Source, step.Tool + " could not be run: " + step.Program);
+                        }
+                        plan.Ran(read, w->Code == 0);
+                        SayLog(plan.Finished(read, w->Code, text, w->Seconds));
+                        if (w->Code != 0)
+                        {
+                            failed = true;
+                            failedStep = step.Kind;
+                            for (const std::string& o : step.Outputs) if (Paths::IsFile(o)) Paths::DeleteFile(o);   // half an object would look up to date
+                            StopWorkers();
+                        }
+                    }
+                    read++;
+                }
+                int running = 0;
+                for (const std::shared_ptr<Worker>& w : pool) if (w && w->Started && !w->Done) running++;
+                if (failed || runner.Cancelled())
+                {
+                    if (running == 0) break;
+                }
+                else
+                {
+                    if (read == end) break;
+                    while (running < jobs && started < end)
+                    {
+                        std::shared_ptr<Worker> next = pool[started - at];
+                        const BlockStep* step = &plan.Steps[started];
+                        started++;
+                        if (!next) continue;
+                        next->Started = true;
+                        threads.push_back(std::thread([this, next, step]() {
+                            ToolRunner r;
+                            r.OnLine = [next](const std::string& line) { std::lock_guard<std::mutex> hold(next->textLock); next->Text += line + "\n"; };
+                            {
+                                std::lock_guard<std::mutex> hold(workersLock);
+                                workers.push_back(&r);
+                                if (runner.Cancelled()) r.Cancel();
+                            }
+                            ToolRunOptions o;
+                            o.Environment = step->Environment;
+                            o.OutputCodePage = step->Utf8 ? 65001 : 0;
+                            std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+                            next->Code = r.Run(step->CommandLine, step->Directory, &o);
+                            next->Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                            {
+                                std::lock_guard<std::mutex> hold(workersLock);
+                                workers.erase(std::remove(workers.begin(), workers.end(), &r), workers.end());
+                            }
+                            {
+                                std::lock_guard<std::mutex> hold(stepLock);
+                                next->Done = true;
+                            }
+                            stepDone.notify_all();
+                        }));
+                        running++;
+                    }
+                }
+                std::unique_lock<std::mutex> wait(stepLock);
+                stepDone.wait_for(wait, std::chrono::milliseconds(100));
+            }
+            for (std::thread& t : threads) t.join();
+            if (failed || runner.Cancelled()) return -1;
+            at = end;
+        }
+        return anyRan ? 1 : 0;
+    }
+
+    // ---- the dry run (Build > Dry Run; the design's 5.2) ------------------------------------------------
+    // One project's build as a script, and nothing run. A project the block plans gets the block's text;
+    // any other is said to be GRIDEm's own planner's, which does not write one.
+    int BuildEngine::DryOne(const GrideProjectPtr& p, const BuildRequestPtr& r)
+    {
+        currentWorkDir = p->ProjectDir();
+        BuildRequestPtr full = std::make_shared<BuildRequest>(*r);
+        full->Action = BuildAction::Build;
+        full->DryRun = true;
+        std::string why = WhyNotBlock(p, full);
+        if (why.empty())
+        {
+            BlockPlanPtr plan = PlanByBlock(p, full, false);
+            std::string text = plan->DryRun();
+            size_t at = 0;
+            while (at < text.size())
+            {
+                size_t nl = text.find('\n', at);
+                if (nl == std::string::npos) nl = text.size();
+                std::string l = text.substr(at, nl - at);
+                if (!l.empty() && l.back() == '\r') l.pop_back();
+                if (!l.empty()) Say(l);
+                at = nl + 1;
+            }
+            return plan->Runnable ? 1 : -1;
+        }
+        // GRIDEm's own planner: every step, whatever is up to date - a Rebuild that cleans nothing
+        full->Action = BuildAction::Rebuild;
+        dryEnvironment.clear();
+        std::string kind = p->IsCcs() ? "a CCS project" : p->IsVs() ? "a Visual Studio project"
+                         : (p->FilePath.empty() || !Paths::IsFile(p->FilePath)) ? "a file built without a project"
+                         : StringUtil::IsNullOrWhiteSpace(why) ? "a build the block does not plan" : why;
+        char when[32];
+        std::time_t now = std::time(nullptr);
+        std::strftime(when, sizeof when, "%d-%m-%Y %H:%M:%S", std::localtime(&now));
+        Say("DRY RUN ONLY - nothing was compiled, assembled or linked: these are the commands a full build would run");
+        Say("GRIDE build   " + p->Name + "   " + r->Config + "   " + RideToolchain::Arch(r->TargetKind) + "   " + when + "   " + OutlookWord());
+        Say("planner       Black's own: " + kind + (p->IsImported() ? " is read from its own files, which compile.dll does not plan yet" : ""));
+        Say("project       " + (p->FilePath.empty() ? p->ProjectDir() : p->FilePath));
+        Say("folder        " + p->ProjectDir() + "   (every command runs here)");
+        int result;
+        try { result = BuildProject(p, full, false); }
+        catch (const std::exception& ex) { Say(std::string("error         ") + ex.what()); result = -1; }
+        if (result == -2) Say("nothing       this project is not built for " + TargetInfo::Name(r->TargetKind));
+        else if (result < 0) Say("not runnable  the errors above stand in the way of this build");
+        Say("DRY RUN ONLY - end");
+        return result < 0 && result != -2 ? -1 : 1;
+    }
+
+    std::string BuildEngine::LogFileOf(const GrideProjectPtr& p, const std::string& config, Target target, const std::string& workspaceDir)
+    {
+        BuildRequestPtr r = std::make_shared<BuildRequest>();
+        r->Config = config; r->TargetKind = target; r->Action = BuildAction::Build; r->WorkspaceDir = workspaceDir;
+        if (!WhyNotBlock(p, r).empty()) return std::string();
+        return PlanByBlock(p, r, false)->LogFile;
+    }
+
+    std::string BuildEngine::PlannedProgram(const GrideProjectPtr& p, const std::string& config, Target target, const std::string& workspaceDir)
+    {
+        BuildRequestPtr r = std::make_shared<BuildRequest>();
+        r->Config = config; r->TargetKind = target; r->Action = BuildAction::Build; r->WorkspaceDir = workspaceDir;
+        if (WhyNotBlock(p, r).empty())
+        {
+            std::string program = PlanByBlock(p, r, false)->Program;
+            if (!program.empty()) return program;
+        }
+        return ProgramPath(p, p->GetConfiguration(config, target));
     }
 }}

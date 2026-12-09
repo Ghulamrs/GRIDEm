@@ -392,6 +392,12 @@ namespace GRIDEm { namespace Services {
             std::string dir;
             if (StringUtil::EqualsIgnoreCase(which, inst.LibDir) || StringUtil::EqualsIgnoreCase(which, "lib")) dir = installLib;
             else if (StringUtil::EqualsIgnoreCase(which, inst.IncludeDir) || StringUtil::EqualsIgnoreCase(which, "include")) dir = installInclude;
+            else
+            {
+                // any other folder of the installation ("include\\c", "include\\win"), where it is there - as the block has it
+                std::string named = Paths::Combine(IdeDirectory(), StringUtil::ReplaceChar(which, '\\', '/'));
+                if (Paths::IsDirectory(named)) dir = named;
+            }
             if (!dir.empty()) Append(sb, flag + Quote(dir));
         }
         return sb;
@@ -495,6 +501,7 @@ namespace GRIDEm { namespace Services {
                 dir = InstallDir(rideRoot, inst.LibDir, namedLib);
             else if (StringUtil::EqualsIgnoreCase(which, inst.IncludeDir) || StringUtil::EqualsIgnoreCase(which, "include"))
                 dir = InstallDir(rideRoot, inst.IncludeDir, namedInclude);
+            else dir = InstallDir(rideRoot, PathUtil::Normalize(which), std::string());   // include\c, include\c++, include\win
             if (!dir.empty() && !Has(r, dir)) r.push_back(dir);
         }
         return r;
@@ -823,7 +830,7 @@ namespace GRIDEm { namespace Services {
             return "no " + Paths::FileName(out) + ": a " + (td ? td->Arch : std::string("tms6747")) + " build links one only with "
                    + ToolName(td, "assembler") + " and " + ToolName(td, "linker") + " beside GRIDEm and a runtime - "
                    + (rts ? rts->Name : std::string("RTS6x")) + " in "
-                   + (rts ? StringUtil::ReplaceChar(rts->Directory, '\\', '/') : std::string("lib/rts6x-tms6747"))
+                   + (rts ? StringUtil::ReplaceChar(rts->Directory, '\\', '/') : std::string("lib/tms6747"))
                    + " beside it, or TI's named under Settings";
         }
         return std::string();

@@ -78,6 +78,8 @@ typedef NS_ENUM(NSInteger, GRAfterBuild) { GRAfterNothing = 0, GRAfterRun, GRAft
 
 // ---- state -------------------------------------------------------------------------
 @property (nonatomic, assign) GRAfterBuild afterBuild;
+// Build > Preprocess File: the .pp the compile writes, opened when the build ends (GRIDEd's preprocessOpen)
+@property (nonatomic, copy) NSString* preprocessOpen;
 @property (nonatomic, assign) BOOL programLineLast;       // the Debug output's last line is the program's, which its rest may go on
 @property (nonatomic, assign) BOOL autoHidden;            // Window > Auto Hide All
 @property (nonatomic, assign) BOOL statusBarShown;
@@ -222,6 +224,11 @@ typedef NS_ENUM(NSInteger, GRAfterBuild) { GRAfterNothing = 0, GRAfterRun, GRAft
 - (void)buildWorkspace:(GRIDEm::Services::BuildAction)action;
 - (void)buildProject:(GRIDEm::Services::BuildAction)action;
 - (void)compileFile;
+- (void)preprocessFile;
+- (void)dryRun;
+- (void)dryRunWorkspace;
+- (void)showBuildLog;
+- (void)showMapFile;
 - (void)batchBuild;
 - (void)configurationManager;
 - (void)cancelBuild;

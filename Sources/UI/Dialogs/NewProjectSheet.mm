@@ -64,6 +64,8 @@ using namespace GRIDEm;
     GRPathField* _location;
     NSPopUpButton* _workspace;
     NSMutableArray<NSButton*>* _targetBoxes;
+    NSPopUpButton* _layoutMode;
+    NSButton* _headerBox;
     NSString* _chosenTemplate;
     Core::Language _language;
     BOOL _importCcs;
@@ -158,6 +160,15 @@ using namespace GRIDEm;
             [targets addArrangedSubview:box];
         }
         [grid addRowWithViews:@[[NSTextField labelWithString:@"Targets"], targets]];
+        _layoutMode = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+        [_layoutMode addItemsWithTitles:@[@"Every file in the project folder",
+                                          @"Sources in src/, headers in inc/ (inc is an include folder)"]];
+        _layoutMode.target = self;
+        _layoutMode.action = @selector(layoutChanged:);
+        [grid addRowWithViews:@[[NSTextField labelWithString:@"Folder layout"], _layoutMode]];
+        _headerBox = [NSButton checkboxWithTitle:@"Create a header file (.h) and include it from the first source"
+                                          target:self action:@selector(layoutChanged:)];
+        [grid addRowWithViews:@[[NSTextField labelWithString:@"Header"], _headerBox]];
 
         NSStackView* all = [NSStackView stackViewWithViews:@[columns, grid]];
         all.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -189,6 +200,9 @@ using namespace GRIDEm;
 - (NSString*)templateName { return _chosenTemplate; }
 - (BOOL)newWorkspace { return [_workspace.titleOfSelectedItem hasPrefix:@"Create"]; }
 - (BOOL)importCcs { return _importCcs; }
+- (BOOL)splitLayout { return _layoutMode.indexOfSelectedItem == 1; }
+- (BOOL)createHeader { return _headerBox.enabled && _headerBox.state == NSControlStateValueOn; }
+- (void)layoutChanged:(id)sender { (void)sender; [self templateChanged]; }
 
 - (std::vector<Core::Target>)targets
 {
@@ -241,20 +255,40 @@ using namespace GRIDEm;
         return;
     }
     _description.stringValue = GRNS(Services::ProjectTemplates::Describe(GRStd(t)));
+    BOOL files = ![t isEqualToString:@"Empty Project"] && ![t isEqualToString:@"From C Source"];
+    _headerBox.enabled = files && _language != Core::Language::Shalimar;
     NSString* n = self.projectName;
     if (n.length == 0) n = @"Project";
     NSString* ext = @".c";
     if (_language == Core::Language::Cpp11) ext = @".cpp";
     if (_language == Core::Language::Shalimar) ext = @".shl";
+    NSString* first = [@"main" stringByAppendingString:ext];
+    if ([t isEqualToString:@"Static Library"]) first = [n.lowercaseString stringByAppendingString:ext];
+    if ([t isEqualToString:@"Shalimar Module"]) first = @"module.shl";
+    BOOL split = self.splitLayout, header = self.createHeader;
+    BOOL c6747 = NO;
+    for (NSButton* b in _targetBoxes) if (b.tag == (NSInteger)Core::Target::C6747 && b.state == NSControlStateValueOn) c6747 = YES;
+    c6747 = _language != Core::Language::Shalimar && files && ([t containsString:@"DSP"] || c6747);
+    BOOL inc = split && _language != Core::Language::Shalimar;
     NSMutableString* sb = [NSMutableString string];
     [sb appendFormat:@"%@/\n", n];
     [sb appendFormat:@"+-- %@.pro\n", n];
-    [sb appendString:@"+-- src/\n"];
-    if (![t isEqualToString:@"Empty Project"] && ![t isEqualToString:@"From C Source"])
-        [sb appendFormat:@"|   `-- main%@\n", ext];
-    [sb appendString:@"+-- inc/\n+-- lib/\n"];
-    if ([t containsString:@"DSP"]) [sb appendString:@"+-- c6747.cmd\n"];
+    if (split)
+    {
+        [sb appendString:@"+-- src/\n"];
+        if (files) [sb appendFormat:@"|   `-- %@\n", first];
+        if (inc) [sb appendString:@"+-- inc/\n"];
+        if (header) [sb appendFormat:@"|   `-- %@.h\n", n.lowercaseString];
+        if ([t isEqualToString:@"Static Library"]) [sb appendString:@"+-- lib/\n"];
+    }
+    else
+    {
+        if (files) [sb appendFormat:@"+-- %@\n", first];
+        if (header) [sb appendFormat:@"+-- %@.h\n", n.lowercaseString];
+    }
+    if (c6747) [sb appendString:@"+-- c6747.cmd\n"];
     [sb appendString:@"`-- out/<cfg>/<target>/\n\n"];
+    if (inc) [sb appendString:@"inc is an include folder:\na source says #include \"name.h\".\n\n"];
     [sb appendString:@"Paths inside the .pro are\nrelative to the .pro folder."];
     _layout.stringValue = sb;
 }

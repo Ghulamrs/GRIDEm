@@ -478,12 +478,12 @@ static NSImage* FolderIcon()
     {
     case GRNodeWorkspace:
     case GRNodeSolutionFolder:
-        ids = @[ @"Build.BuildWorkspace", @"Build.RebuildWorkspace", @"Build.CleanWorkspace", @"-", @"File.NewProject",
+        ids = @[ @"Build.BuildWorkspace", @"Build.RebuildWorkspace", @"Build.CleanWorkspace", @"Build.DryRunWorkspace", @"-", @"File.NewProject",
                  @"Project.AddProject", @"File.ImportCcs", @"-", @"Build.ConfigManager", @"Project.Dependencies",
                  @"Project.BuildOrder", @"-", @"Project.OpenFolder" ];
         break;
     case GRNodeProject:
-        ids = @[ @"Build.BuildProject", @"Build.RebuildProject", @"Build.CleanProject", @"-", @"Project.SetStartup", @"-",
+        ids = @[ @"Build.BuildProject", @"Build.RebuildProject", @"Build.CleanProject", @"Build.DryRun", @"-", @"Project.SetStartup", @"-",
                  @"Project.AddNewItem", @"Project.AddExisting", @"Project.NewFolder", @"-", @"Project.RefreshCcs",
                  @"Project.CcsMapping", @"Project.Dependencies", @"Project.RemoveProject", @"-", @"Project.OpenFolder",
                  @"Project.CompilerOptions", @"Project.Properties" ];
@@ -493,7 +493,7 @@ static NSImage* FolderIcon()
         break;
     case GRNodeFile:
     case GRNodeSolutionItem:
-        ids = @[ @"File.OpenSelected", @"Build.Compile", @"-", @"Project.Exclude", @"Project.Rename", @"Project.Remove", @"-",
+        ids = @[ @"File.OpenSelected", @"Build.Compile", @"Build.Preprocess", @"-", @"Project.Exclude", @"Project.Rename", @"Project.Remove", @"-",
                  @"Tools.CToShalimar", @"Tools.ShalimarToC", @"-", @"Project.OpenFolder", @"View.Properties" ];
         break;
     }

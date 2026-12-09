@@ -1,12 +1,28 @@
 // toolchain.json (GRIDEm, macOS) - the same toolchain definition GRIDEd reads, with the Mac as the
 // host: arm64-darwin is "host": true, "run": "program" (the program itself) and x86_64-windows is not
-// a host here ("run": "none"). Nothing else differs from GRIDEd's file - Tools/toolchain-diff.py
+// a host here ("run": "none"). Two more facts are the Mac's own, because GRIDEd links no macOS
+// program and its file has no word for them: the host's linker is the C++ driver (cxxLinker - C++
+// and Shalimar objects need the C++ runtime, which cc leaves out), and the Shalimar runtime for
+// arm64-darwin (shmrtDarwin). Nothing else differs from GRIDEd's file - Tools/toolchain-diff.py
 // checks that. The shipped copy lives in GRIDEm.app/Contents/Resources; the user's copy
 // (~/Library/Application Support/GRIDE/toolchain.json, or toolchain.user.json beside a portable
 // GRIDEm.app) overrides it field by field. Program names keep GRIDEd's ".exe"; GRIDEm also tries
 // each name without it. The reader takes // line comments; the format is in TOOLCHAIN-FORMAT.md.
 {
   "format": 1,
+
+  "languages": {
+    "C": { "role": "cCompiler", "extensions": [".c"] },
+    "C++": { "role": "cppCompiler", "extensions": [".cpp", ".cc", ".cxx", ".c++"] },
+    "Shalimar": { "role": "shalimarCompiler", "extensions": [".shl", ".shm"] },
+    "Assembly": { "role": "assembler", "extensions": [".s", ".asm"] }
+  },
+  "headerExtensions": [".h", ".hpp", ".hh", ".hxx", ".inc", ".inl"],
+
+  "folders": {
+    "output": "out/$(Config)/$(TargetFolder)",
+    "objects": "obj/$(Config)/$(TargetFolder)"
+  },
 
   "installation": {
     "defaultRoots": ["%ProgramFiles%\\RIDE", "%ProgramFiles(x86)%\\RIDE", "%ProgramW6432%\\RIDE"],
@@ -17,7 +33,7 @@
   },
 
   "ccs": {
-    "definitionsDir": "lib\\ccs",
+    "definitionsDir": "share\\ccs",
     "definitions": { "8": "options-ccs74-C6000_8.2.tsv", "7": "options-ccs55-C6000_7.4.tsv" },
     "deviceFamily": "C6000",
     "deviceVariant": "C674",
@@ -36,16 +52,16 @@
     "tabs": ["General", "C (c90)", "C++ (cpp11)", "Shalimar"],
     "options": {
       "general.nologo": { "tab": "General", "label": "Hide the compiler's banner (-nologo)", "control": "check", "default": "0", "flagOn": "-nologo", "hint": "c90, cpp11 and shalimar" },
-      "general.jobs": { "tab": "General", "label": "Parallel jobs (-j)", "control": "choice", "choices": ["Auto", "1", "2", "4", "8"], "default": "Auto", "flag": "-j$(Value)", "silent": "Auto", "hint": "c90 and cpp11; Auto is serial below four files" },
+      "general.jobs": { "tab": "General", "label": "Parallel jobs (-j)", "control": "choice", "choices": ["Auto", "1", "2", "4", "8"], "default": "Auto", "flag": "-j$(Value)", "silent": "Auto", "hint": "c90 and cpp11, for a run that is given several files. A GRIDE build gives a compiler one file a run and compiles several files at once itself - Tools > Options has that number - so this option changes nothing there; it counts where a compiler is given all the files at once - White building a CCS project, a command line" },
       "general.time": { "tab": "General", "label": "Phase timings (-time)", "control": "check", "default": "0", "flagOn": "-time", "hint": "c90 and cpp11" },
-      "c90.opt": { "tab": "C (c90)", "label": "Optimization", "control": "choice", "choices": ["-O0", "-O1", "-O2"], "default": { "Debug": "-O0", "Release": "-O2" }, "flag": "$(Value)", "silent": "-O0", "hint": "x86_64 targets only; -O2 is -O1 today" },
+      "c90.opt": { "tab": "C (c90)", "label": "Optimization", "control": "choice", "choices": ["-O0", "-O1", "-O2"], "default": { "Debug": "-O0", "Release": "-O2" }, "flag": "$(Value)", "silent": "-O0", "hint": "tms6747: -O1 schedules packets and -O2 is -O1 today (no pipelining; cpp11 has it); x86_64: -O2 is -O1 today" },
       "c90.g": { "tab": "C (c90)", "label": "Debug line table (-g)", "control": "check", "default": { "Debug": "1", "Release": "0" }, "flagOn": "-g", "needs": "lineTable", "unavailable": "no line table for $(Arch) (x86_64-linux and arm64-darwin have one)", "hint": "" },
-      "c90.defines": { "tab": "C (c90)", "label": "Defines (-D)", "control": "text", "default": { "Debug": "_DEBUG=1", "Release": "NDEBUG=1" }, "flagEach": "-D$(Item)", "hint": "';' between them: NAME or NAME=value" },
-      "c90.undefines": { "tab": "C (c90)", "label": "Undefines (-U)", "control": "text", "default": "", "flagEach": "-U$(Item)", "hint": "';' between them" },
+      "c90.defines": { "tab": "C (c90)", "label": "Defines (-D)", "control": "text", "default": { "Debug": "_DEBUG=1", "Release": "NDEBUG=1" }, "flagEach": "-D$(Item)", "hint": "one per line: NAME or NAME=value" },
+      "c90.undefines": { "tab": "C (c90)", "label": "Undefines (-U)", "control": "text", "default": "", "flagEach": "-U$(Item)", "hint": "one per line: NAME" },
       "cpp11.opt": { "tab": "C++ (cpp11)", "label": "Optimization", "control": "choice", "choices": ["-O0", "-O1", "-O2"], "default": { "Debug": "-O0", "Release": "-O2" }, "flag": "$(Value)", "silent": "-O0", "hint": "tms6747: -O1 schedules packets and keeps locals in registers, -O2 adds pipelining; x86_64: -O2 adds inlining" },
       "cpp11.g": { "tab": "C++ (cpp11)", "label": "Debug line table (-g)", "control": "check", "default": { "Debug": "1", "Release": "0" }, "flagOn": "-g", "needs": "lineTable", "unavailable": "no line table for $(Arch) (x86_64-linux and arm64-darwin have one)", "hint": "" },
-      "cpp11.defines": { "tab": "C++ (cpp11)", "label": "Defines (-D)", "control": "text", "default": { "Debug": "_DEBUG=1", "Release": "NDEBUG=1" }, "flagEach": "-D$(Item)", "hint": "';' between them: NAME or NAME=value" },
-      "cpp11.undefines": { "tab": "C++ (cpp11)", "label": "Undefines (-U)", "control": "text", "default": "", "flagEach": "-U$(Item)", "hint": "';' between them" },
+      "cpp11.defines": { "tab": "C++ (cpp11)", "label": "Defines (-D)", "control": "text", "default": { "Debug": "_DEBUG=1", "Release": "NDEBUG=1" }, "flagEach": "-D$(Item)", "hint": "one per line: NAME or NAME=value" },
+      "cpp11.undefines": { "tab": "C++ (cpp11)", "label": "Undefines (-U)", "control": "text", "default": "", "flagEach": "-U$(Item)", "hint": "one per line: NAME" },
       "cpp11.declines": { "tab": "C++ (cpp11)", "label": "Report what the optimizer declined (CPP11_DECLINES)", "control": "check", "default": "0", "environment": "CPP11_DECLINES", "hint": "one line on stderr per function or call not optimized" },
       "cpp11.compress": { "tab": "C++ (cpp11)", "label": "Compact 16-bit instructions (off: --no_compress)", "control": "check", "default": "1", "flagOff": "--no_compress", "needs": "emulated", "unavailable": "compact instructions are the C6000's; tms6747 only", "hint": "tms6747 only; the C674x runs them natively, and TI's cl6x writes them by default" },
       "shc.opt": { "tab": "Shalimar", "label": "Optimization", "control": "choice", "choices": ["-O0", "-O1", "-O2"], "default": "-O0", "flag": "$(Value)", "silent": "-O0", "hint": "x86_64 targets only; -O2 is -O1 today" },
@@ -129,6 +145,8 @@
   "targets": {
     "x86_64-windows": {
       "ideTarget": "Windows",
+      "folder": "Win",
+      "refuseLibraryFlag": "/NODEFAULTLIB:",
       "name": "x86_64-windows",
       "host": false,
       "emulated": false,
@@ -147,6 +165,7 @@
     },
     "x86_64-linux": {
       "ideTarget": "Linux",
+      "folder": "Linux",
       "name": "x86_64-linux",
       "host": false,
       "emulated": false,
@@ -165,6 +184,7 @@
     },
     "arm64-darwin": {
       "ideTarget": "macOS",
+      "folder": "macOS",
       "name": "arm64-darwin",
       "host": true,
       "emulated": false,
@@ -175,7 +195,7 @@
       "emulatedProgramExtension": "",
       "libraryDirFlag": "-L",
       "libraryFlag": "-l",
-      "roles": { "cCompiler": "c90", "cppCompiler": "cpp11", "shalimarCompiler": "shalimar", "hostCompiler": "hostCxx", "assembler": "as", "linker": "cc", "debugger": "lldb" },
+      "roles": { "cCompiler": "c90", "cppCompiler": "cpp11", "shalimarCompiler": "shalimar", "hostCompiler": "hostCxx", "assembler": "as", "linker": "cxxLinker", "debugger": "lldb" },
       "runtime": "",
       "run": "program",
       "debug": "debugger",
@@ -183,6 +203,7 @@
     },
     "tms6747": {
       "ideTarget": "TMS320C6747",
+      "folder": "C6747",
       "name": "tms6747",
       "host": false,
       "emulated": true,
@@ -193,7 +214,7 @@
       "emulatedProgramExtension": ".vm",
       "libraryDirFlag": "-i ",
       "libraryFlag": "-l ",
-      "roles": { "cCompiler": "c90", "cppCompiler": "cpp11", "shalimarCompiler": "shalimar", "assembler": "asm6x", "linker": "lnk6x", "nativeLinker": "tilnk6x", "simulator": "sim6747", "emulator": "vm6747", "debugger": "vm6747" },
+      "roles": { "cCompiler": "c90", "cppCompiler": "cpp11", "shalimarCompiler": "shalimar", "assembler": "asm6x", "linker": "lnk6x", "nativeLinker": "tilnk6x", "archiver": "ar6x", "simulator": "sim6747", "emulator": "vm6747", "debugger": "vm6747" },
       "runtime": "rts6x",
       "linkerCommandFile": "ti-link",
       "run": "simulator",
@@ -224,12 +245,12 @@
       "archFlag": "-arch $(Arch)",
       "includeFlag": "-I",
       "defineFlag": "-D",
-      "installIncludeDirs": ["lib"],
+      "installIncludeDirs": ["include\\c", "include\\win", "lib"],
       "languageFlags": {},
       "configFlags": { "Debug": "-g -D_DEBUG=1", "Release": "-O2 -DNDEBUG=1" },
       "configFlagsByTarget": {},
       "options": ["c90.opt", "c90.g", "c90.defines", "c90.undefines", "general.nologo", "general.jobs", "general.time"],
-      "asmSyntaxFlags": { "codeview": "-masm=gnu", "assemblerNamed": "", "ownCodeView": "-masm=masm" },
+      "asmSyntaxFlags": { "codeview": "-masm=gnu", "assemblerNamed": "", "ownCodeView": "-masm=masm", "nativeAssembler": "" },
       "operations": {
         "compileToAssembly": {
           "description": "C to assembly, the step every GRIDE build runs",
@@ -284,12 +305,13 @@
       "archFlag": "-arch $(Arch)",
       "includeFlag": "-I",
       "defineFlag": "-D",
-      "installIncludeDirs": ["include"],
+      "installIncludeDirs": [],
       "languageFlags": {},
+      "asLanguageFlags": { "C++": "-xc++" },
       "configFlags": { "Debug": "-g -D_DEBUG=1", "Release": "-O2 -DNDEBUG=1" },
       "configFlagsByTarget": {},
       "options": ["cpp11.opt", "cpp11.g", "cpp11.compress", "cpp11.defines", "cpp11.undefines", "general.nologo", "general.jobs", "general.time", "cpp11.declines"],
-      "asmSyntaxFlags": { "codeview": "-masm=gnu", "assemblerNamed": "-masm=masm", "ownCodeView": "-masm=masm" },
+      "asmSyntaxFlags": { "codeview": "-masm=gnu", "assemblerNamed": "-masm=masm", "ownCodeView": "-masm=masm", "nativeAssembler": "-masm=ml64" },
       "operations": {
         "compileToAssembly": {
           "description": "C++ to assembly",
@@ -491,7 +513,7 @@
       "aliases": ["masm"],
       "words": [],
       "lookup": { "env": "", "installDir": "bin", "path": true, "vcvars": false },
-      "version": { "args": "" },
+      "version": { "args": "--version" },
       "outputEncoding": "utf-8",
       "diagnostics": "masm",
       "environment": {},
@@ -515,6 +537,8 @@
     "link": {
       "name": "link",
       "description": "GRIDE's Windows linker",
+      "linkFlags": { "Debug": "/DEBUG", "Release": "" },
+      "responseFile": "@$(File)",
       "role": "linker",
       "languages": [],
       "targets": ["x86_64-windows"],
@@ -522,7 +546,7 @@
       "aliases": ["link"],
       "words": [],
       "lookup": { "env": "", "installDir": "bin", "path": false, "vcvars": false },
-      "version": { "args": "" },
+      "version": { "args": "--version" },
       "outputEncoding": "utf-8",
       "diagnostics": "none",
       "environment": { "LIB": "the library directories (vcvars64.bat) - read for Microsoft's CRT and a project's own libraries; GRIDE's runtime is named by its paths" },
@@ -537,7 +561,7 @@
       "operations": {
         "link": {
           "description": "objects to a console program",
-          "args": "/nologo /subsystem:console /out:\"$(Output)\" $(Objects) $(LibDirFlags) $(LibFlags) $(CrtLibs) $(LinkFlags)",
+          "args": "/nologo /subsystem:console /stack:8388608 /out:\"$(Output)\" $(Objects) $(LibDirFlags) $(LibFlags) $(CrtLibs) $(LinkFlags)",
           "output": "$(Output)",
           "arguments": { "/nologo": "no banner", "/subsystem:console": "a console program", "/out:": "the program to write", "/LIBPATH:": "a library directory", "/DEBUG": "write a PDB (the Debug linker)" }
         }
@@ -618,7 +642,7 @@
       "configFlagsByTarget": {},
       "asmSyntaxFlags": { "codeview": "", "assemblerNamed": "" },
       "operations": {
-        "link": { "description": "objects to a console program with a PDB", "args": "/nologo /subsystem:console /DEBUG /out:\"$(Output)\" $(Objects) $(LibDirFlags) $(LibFlags) $(CrtLibs) $(LinkFlags)", "output": "$(Output)", "arguments": { "/DEBUG": "write the PDB", "/out:": "the program to write" } }
+        "link": { "description": "objects to a console program with a PDB", "args": "/nologo /subsystem:console /stack:8388608 /DEBUG /out:\"$(Output)\" $(Objects) $(LibDirFlags) $(LibFlags) $(CrtLibs) $(LinkFlags)", "output": "$(Output)", "arguments": { "/DEBUG": "write the PDB", "/out:": "the program to write" } }
       }
     },
     "as": {
@@ -657,6 +681,32 @@
       "aliases": ["cc.exe"],
       "words": [],
       "lookup": { "env": "", "installDir": "", "path": true, "vcvars": false },
+      "version": { "args": "--version" },
+      "outputEncoding": "utf-8",
+      "diagnostics": "gnu",
+      "environment": {},
+      "archFlag": "",
+      "includeFlag": "",
+      "defineFlag": "",
+      "installIncludeDirs": [],
+      "languageFlags": {},
+      "configFlags": { "Debug": "-g", "Release": "" },
+      "configFlagsByTarget": {},
+      "asmSyntaxFlags": { "codeview": "", "assemblerNamed": "" },
+      "operations": {
+        "link": { "description": "objects to a program", "args": "$(Objects) -o \"$(Output)\" $(LibDirFlags) $(LibFlags) -lm $(LinkFlags)", "output": "$(Output)", "arguments": { "-o": "the program to write", "-lm": "the maths library", "-L": "a library directory", "-l": "a library" } }
+      }
+    },
+    "cxxLinker": {
+      "name": "c++",
+      "description": "The C++ compiler driver of the Mac, as the host's linker: it brings the C++ runtime C++ and Shalimar objects need",
+      "role": "linker",
+      "languages": [],
+      "targets": ["arm64-darwin"],
+      "exe": "c++",
+      "aliases": ["clang++", "c++.exe"],
+      "words": [],
+      "lookup": { "env": "CXX", "installDir": "", "path": true, "vcvars": false },
       "version": { "args": "--version" },
       "outputEncoding": "utf-8",
       "diagnostics": "gnu",
@@ -724,17 +774,50 @@
       "operations": {
         "link": {
           "description": "objects to a .out against RTS6x (or TI's runtime)",
-          "args": "-mv6740 --abi=eabi -i \"$(RuntimeDir)\" $(LibDirFlags) \"$(LinkerCmd)\" $(LinkFlags) $(Objects) $(LibFlags) -o \"$(Output)\"",
+          "args": "-mv6740 --abi=eabi -i \"$(RuntimeDir)\" $(LibDirFlags) \"$(LinkerCmd)\" $(LinkFlags) $(Objects) $(LibFlags) --map -o \"$(Output)\"",
           "output": "$(Output)",
           "arguments": {
             "-mv6740": "the C674x core",
+            "--map": "the link's map beside the .out, under its name: the memory and what is used of it, each section with what every object gave it, every global symbol with its address (-m name or --map_file=name to name it)",
             "--abi=eabi": "the ELF ABI",
             "-i": "a library search directory (the runtime's first)",
             "--heap_size= / --stack_size=": "the sizes a CCS project asks for",
+            "--args=": "room for the program's arguments, which sim6747 --run writes there (GRIDE's command file gives 4 KB)",
             "--rom_model / --ram_model": "the initialisation model (GRIDE's command file says --rom_model)",
             "-l": "a library: shmrt6x[d].lib for a Shalimar program, then rts6x.lib / rts6xd.lib",
             "-o": "the .out to write"
           }
+        }
+      }
+    },
+    "ar6x": {
+      "name": "ar6x",
+      "description": "GRIDE's TMS320C6000 archiver: TI ELF objects into a library lnk6x links",
+      "role": "archiver",
+      "languages": [],
+      "targets": ["tms6747"],
+      "exe": "ar6x.exe",
+      "aliases": ["ar6x"],
+      "words": [],
+      "lookup": { "env": "", "installDir": "bin", "path": false, "vcvars": false },
+      "version": { "args": "--version" },
+      "outputEncoding": "utf-8",
+      "diagnostics": "ti",
+      "environment": {},
+      "archFlag": "",
+      "includeFlag": "",
+      "defineFlag": "",
+      "installIncludeDirs": [],
+      "languageFlags": {},
+      "configFlags": { "Debug": "", "Release": "" },
+      "configFlagsByTarget": {},
+      "asmSyntaxFlags": { "codeview": "", "assemblerNamed": "" },
+      "operations": {
+        "archive": {
+          "description": "a library project's objects into one library, written afresh",
+          "args": "-r \"$(Output)\" $(Objects)",
+          "output": "$(Output)",
+          "arguments": { "-r": "the library to write, then its objects" }
         }
       }
     },
@@ -778,7 +861,7 @@
       "outputEncoding": "utf-8",
       "diagnostics": "none",
       "environment": { "GRIDE_DEBUG_SIM6747": "set by GRIDE for a debugging session, as White sets it" },
-      "session": { "like": "gdb", "commands": { "run": "run" } },
+      "session": { "like": "gdb", "commands": { "run": "run", "break": "break $(Path):$(Line)", "runToLine": "tbreak $(Path):$(Line)" } },
       "archFlag": "",
       "includeFlag": "",
       "defineFlag": "",
@@ -788,7 +871,7 @@
       "configFlagsByTarget": {},
       "asmSyntaxFlags": { "codeview": "", "assemblerNamed": "" },
       "operations": {
-        "simulate": { "description": "run a .out to the end", "args": "--run -c \"$(Program)\"", "output": "", "shown": "--run $(Program)", "arguments": { "--run": "run the program", "-c": "the console: the program's output on the simulator's stdout" } },
+        "simulate": { "description": "run a .out to the end", "args": "--run -c \"$(Program)\" -- $(Arguments)", "output": "", "shown": "--run $(Program)", "arguments": { "--run": "run the program", "-c": "on exit, the cycles from main on stderr (a CYCLES line)", "--": "the program's own arguments after it, written into its .args (lnk6x --args)" } },
         "debug": { "description": "run a .out under the debugger protocol", "args": "--run --debug \"$(Program)\"", "output": "", "shown": "--run --debug $(Program)", "arguments": { "--debug": "the gdb-shaped debugging session on stdin/stdout" } },
         "session": { "description": "run a Debug Shalimar program's .out for its own session", "args": "--run \"$(Program)\"", "output": "", "shown": "--run $(Program)", "arguments": { "--run": "run the program" } }
       }
@@ -807,7 +890,7 @@
       "outputEncoding": "utf-8",
       "diagnostics": "none",
       "environment": { "GRIDE_DEBUG_VM6747": "set by GRIDE for a debugging session, as White sets it" },
-      "session": { "like": "gdb", "commands": { "run": "run" } },
+      "session": { "like": "gdb", "commands": { "run": "run", "break": "break $(Path):$(Line)", "runToLine": "tbreak $(Path):$(Line)" } },
       "archFlag": "",
       "includeFlag": "",
       "defineFlag": "",
@@ -818,7 +901,7 @@
       "asmSyntaxFlags": { "codeview": "", "assemblerNamed": "" },
       "operations": {
         "emulate": { "description": "run the build's assembly files (Build > Emulate)", "args": "$(AsmFiles)", "output": "", "shown": "$(Program)", "arguments": { "file.s ...": "the assembly files, in order" } },
-        "launch": { "description": "run a .s or .vm program with its arguments", "args": "\"$(Program)\" $(ShalimarRuntimeDir) $(Arguments)", "output": "", "shown": "$(Program)", "arguments": { "program": "the .s or the .vm directory", "runtime dir": "lib\\shmrt-tms6747[-debug] for a Shalimar program", "arguments": "the program's own" } },
+        "launch": { "description": "run a .s or .vm program with its arguments", "args": "\"$(Program)\" $(ShalimarRuntimeDir) $(Arguments)", "output": "", "shown": "$(Program)", "arguments": { "program": "the .s or the .vm directory", "runtime dir": "lib\\tms6747\\shmrt[-debug] for a Shalimar program", "arguments": "the program's own" } },
         "debug": { "description": "debug a .s or .vm program (the gdb-shaped session)", "args": "--debug \"$(Program)\" $(ShalimarRuntimeDir)", "output": "", "shown": "--debug $(Program)", "arguments": { "--debug": "the debugging session on stdin/stdout" } }
       }
     },
@@ -866,12 +949,12 @@
       "session": {
         "dialect": "cdb",
         "console": false,
-        "preamble": [".step_filter \"*!shm_*;*!shm::*;*!std::*\""],
+        "preamble": [".step_filter \"*!shm_*;*!shm::*;*!std::*;*\\toolchain\\Windows\\RT\\*;*\\toolchain\\TI\\RTS6x\\src\\*;*\\src\\runtime\\RT\\*;*\\src\\runtime\\RTS6x\\*\""],
         "marker": "<<gride-done>>",
         "markerCommand": ".printf \"<<gride%cdone>>\\n\", 0x2d",
         "commands": {
-          "break": "bp `$(File):$(Line)`", "clearBreakpoints": "bc *", "run": "g", "continue": "g", "stepOver": "p", "stepInto": "t", "stepOut": "gu",
-          "afterMove": ".lastevent", "where": "ln", "runToLine": "bp /1 `$(File):$(Line)`",
+          "break": "bp `$(Path):$(Line)`", "clearBreakpoints": "bc *", "run": "g", "continue": "g", "stepOver": "p", "stepInto": "t", "stepOut": "gu",
+          "afterMove": ".lastevent", "where": "ln", "runToLine": "bp /1 `$(Path):$(Line)`",
           "locals": "dv /t /V", "evaluate": "?? $(Expr)", "address": "?? &($(Expr))", "type": "?? $(Expr)", "set": "?? $(Name) = $(Value)",
           "frames": "k", "frame": ".frame $(N)", "registers": "r", "memory": "db $(Address) L$(Count)", "quit": "q",
           "input": ".input $(Text)"
@@ -1037,12 +1120,24 @@
   },
 
   "libraries": {
+    "shmrtDarwin": {
+      "name": "the Shalimar runtime (macOS)",
+      "description": "The Shalimar runtime for arm64-darwin, built by Tools/build-toolchain.sh",
+      "kind": "shalimarRuntime",
+      "target": "arm64-darwin",
+      "directory": "lib",
+      "directoryEnv": "",
+      "marker": "shmrt-arm64-darwin.a",
+      "files": { "Debug": "shmrt-arm64-darwin-debug.a", "Release": "shmrt-arm64-darwin.a" },
+      "aliases": ["shmrt-arm64-darwin.a", "shmrt-arm64-darwin-debug.a"],
+      "when": "shalimar"
+    },
     "rts6x": {
       "name": "RTS6x",
       "description": "GRIDE's C runtime for the C6747",
       "kind": "runtime",
       "target": "tms6747",
-      "directory": "lib\\rts6x-tms6747",
+      "directory": "lib\\tms6747",
       "directoryEnv": "RTS6X",
       "marker": "rts6x.lib",
       "files": { "Debug": "rts6xd.lib", "Release": "rts6x.lib" },
@@ -1054,7 +1149,7 @@
       "description": "RTS6x's printf family in its own library, beside rts6x.lib",
       "kind": "printf",
       "target": "tms6747",
-      "directory": "lib\\rts6x-tms6747",
+      "directory": "lib\\tms6747",
       "directoryEnv": "RTS6X",
       "marker": "printf6x.lib",
       "files": { "Debug": "printf6xd.lib", "Release": "printf6x.lib" },
@@ -1066,12 +1161,12 @@
       "description": "The Shalimar runtime for the C6747",
       "kind": "shalimarRuntime",
       "target": "tms6747",
-      "directory": "lib\\rts6x-tms6747",
+      "directory": "lib\\tms6747",
       "directoryEnv": "RTS6X",
       "marker": "shmrt6x.lib",
       "files": { "Debug": "shmrt6xd.lib", "Release": "shmrt6x.lib" },
       "aliases": ["shmrt6x.lib", "shmrt6xd.lib"],
-      "assemblyDirectories": { "Debug": "lib\\shmrt-tms6747-debug", "Release": "lib\\shmrt-tms6747" },
+      "assemblyDirectories": { "Debug": "lib\\tms6747\\shmrt-debug", "Release": "lib\\tms6747\\shmrt" },
       "assemblyDirectoryEnv": { "Debug": "SHMRT6747D", "Release": "SHMRT6747" },
       "when": "shalimar"
     },
@@ -1081,10 +1176,10 @@
       "kind": "shalimarRuntime",
       "crt": "msvc",
       "target": "x86_64-windows",
-      "directory": "lib",
+      "directory": "lib\\x86_64-windows\\msvc",
       "directoryEnv": "",
-      "marker": "shmrt-x86_64-windows.lib",
-      "files": { "Debug": "shmrt-x86_64-windows-debug.lib", "Release": "shmrt-x86_64-windows.lib" },
+      "marker": "shmrt.lib",
+      "files": { "Debug": "shmrtd.lib", "Release": "shmrt.lib" },
       "aliases": ["shmrt-x86_64-windows.lib", "shmrt-x86_64-windows-debug.lib"],
       "when": "shalimar"
     },
@@ -1094,37 +1189,38 @@
       "kind": "shalimarRuntime",
       "crt": "grt",
       "target": "x86_64-windows",
-      "directory": "lib",
+      "directory": "lib\\x86_64-windows",
       "directoryEnv": "",
-      "marker": "shmrt-x86_64-windows-grt.lib",
-      "files": { "Debug": "shmrt-x86_64-windows-grt-debug.lib", "Release": "shmrt-x86_64-windows-grt.lib" },
+      "marker": "shmrt.lib",
+      "files": { "Debug": "shmrtd.lib", "Release": "shmrt.lib" },
       "aliases": ["shmrt-x86_64-windows-grt.lib", "shmrt-x86_64-windows-grt-debug.lib"],
       "when": "shalimar"
     },
     "hostCrt": {
       "name": "Microsoft's CRT",
-      "description": "Microsoft's C runtime: Visual Studio's libcmt and vcruntime and the Windows SDK's UCRT, found through LIB",
+      "description": "Microsoft's C runtime: Visual Studio's libcmt, vcruntime and libcpmt and the Windows SDK's UCRT, found through LIB",
       "kind": "hostCrt",
       "crt": "msvc",
       "target": "x86_64-windows",
       "directory": "",
       "directoryEnv": "LIB",
       "marker": "",
-      "files": { "Debug": "libcmtd.lib libucrtd.lib libvcruntimed.lib kernel32.lib legacy_stdio_definitions.lib", "Release": "libcmt.lib libucrt.lib libvcruntime.lib kernel32.lib legacy_stdio_definitions.lib" },
+      "files": { "Debug": "libcmtd.lib libucrtd.lib libvcruntimed.lib kernel32.lib legacy_stdio_definitions.lib oldnames.lib libcpmtd.lib", "Release": "libcmt.lib libucrt.lib libvcruntime.lib kernel32.lib legacy_stdio_definitions.lib oldnames.lib libcpmt.lib" },
       "aliases": [],
       "when": "always"
     },
     "grt": {
       "name": "GRIDE's runtime",
-      "description": "GRIDE's own C and C++ runtime for Windows (no exceptions yet): five layered libraries - start-up, compatibility names, C++ support, the C library, the Windows layer - and the import library for kernel32.dll, built by GRIDE's toolchain: no Visual Studio or SDK library",
+      "description": "GRIDE's own C and C++ runtime for Windows: five layered libraries - start-up, compatibility names, C++ support, the C library, the Windows layer, each also as a Debug variant (a d) - and the import library for kernel32.dll, built by GRIDE's toolchain: no Visual Studio or SDK library",
       "kind": "hostCrt",
       "crt": "grt",
+      "refuses": ["libcmt", "libcmtd", "msvcrt", "msvcrtd", "libucrt", "libucrtd", "ucrt", "ucrtd", "libvcruntime", "libvcruntimed", "vcruntime", "vcruntimed", "libcpmt", "libcpmtd", "msvcprt", "msvcprtd", "oldnames", "legacy_stdio_definitions"],
       "target": "x86_64-windows",
-      "directory": "lib",
+      "directory": "lib\\x86_64-windows",
       "directoryEnv": "GRT",
       "marker": "grtc.lib",
-      "files": { "Debug": "grtstart.lib grtcompat.lib grtcxx.lib grtc.lib grtwin.lib kernel32.lib", "Release": "grtstart.lib grtcompat.lib grtcxx.lib grtc.lib grtwin.lib kernel32.lib" },
-      "aliases": ["grtstart.lib", "grtcompat.lib", "grtcxx.lib", "grtc.lib", "grtwin.lib"],
+      "files": { "Debug": "grtstartd.lib grtcompatd.lib grtcxxd.lib grtcd.lib grtwind.lib kernel32.lib", "Release": "grtstart.lib grtcompat.lib grtcxx.lib grtc.lib grtwin.lib kernel32.lib" },
+      "aliases": ["grtstart.lib", "grtcompat.lib", "grtcxx.lib", "grtc.lib", "grtwin.lib", "grtstartd.lib", "grtcompatd.lib", "grtcxxd.lib", "grtcd.lib", "grtwind.lib"],
       "when": "always"
     }
   },
@@ -1135,8 +1231,9 @@
       "lines": [
         "/* one flat memory for the C6747 and every section in it - written by GRIDE, as White writes it */",
         "--rom_model",
-        "--stack_size=0x4000",
-        "--heap_size=0x100000",
+        "--stack_size=0x100000",
+        "--heap_size=0x1000000",
+        "--args=0x1000",
         "MEMORY",
         "{",
         "    RAM : origin = 0xC0000000, length = 0x04000000",
@@ -1157,7 +1254,11 @@
         "    .cio         > RAM",
         "    .stack       > RAM",
         "    .sysmem      > RAM",
+        "    .args        > RAM",
         "    .vm6747.eh   > RAM",
+        "    .c6xabi.exidx > RAM",
+        "    .c6xabi.extab > RAM",
+        "    vectors      > RAM",
         "}"
       ]
     }

@@ -83,7 +83,7 @@ namespace GRIDEm { namespace Model {
         if (!NamedDir.empty()) return Holds(NamedDir) ? NamedDir : std::string();
         std::string rel = PathUtil::Normalize(d.DefinitionsDir);
         std::vector<std::string> tried;
-        // the app's Resources first: where GRIDEm.app keeps lib/
+        // the app's Resources first: where GRIDEm.app keeps share/
         tried.push_back(Paths::Combine(Paths::ResourcesDirectory(), rel));
         std::string program = ToolchainDefinitions::ExeDirectory();
         if (!program.empty())

@@ -93,7 +93,7 @@ static const char* const kMainPattern = "^\\s*((int|void)?\\s*|fun\\s*<[^>]*>\\s
     BOOL isDir = Platform::Paths::IsDirectory(p);
 
     BOOL ccs = Model::CcsProjectReader::IsCcsProject(p) && (isDir || ext == ".project" || ext == ".ccsproject" || ext == ".cproject");
-    BOOL workspaceKind = ext == ".grws" || ext == ".pro" || ccs || Model::VsProjectReader::IsSolution(p)
+    BOOL workspaceKind = ext == ".grws" || ext == ".pro" || ext == ".pjt" || ccs || Model::VsProjectReader::IsSolution(p)
                          || Model::VsProjectReader::IsVsProject(p);
     if (!workspaceKind)
     {
@@ -132,6 +132,12 @@ static const char* const kMainPattern = "^\\s*((int|void)?\\s*|fun\\s*<[^>]*>\\s
                     [me setWorkspaceTo:w];
                 }
                 else [me setWorkspaceTo:Model::Workspace::ForSingleProject(Model::GrideProject::Load(p))];
+                [me addRecentWorkspace:path];
+            }
+            else if (ext == ".pjt")
+            {
+                // a Code Composer Studio 3.x project: read by the block as the .pro it means, read-only
+                [me setWorkspaceTo:Model::Workspace::ForSingleProject(Model::GrideProject::Load(p))];
                 [me addRecentWorkspace:path];
             }
             else if (ccs)
@@ -450,7 +456,8 @@ static const char* const kMainPattern = "^\\s*((int|void)?\\s*|fun\\s*<[^>]*>\\s
         p->Configurations.push_back(std::make_shared<Model::BuildConfiguration>("Debug", t));
         p->Configurations.push_back(std::make_shared<Model::BuildConfiguration>("Release", t));
     }
-    p->AddFile(file, Model::GrideProject::DefaultFolderFor(file));
+    // by its name: a pattern would take the file's neighbours with it
+    p->AddNamedFile(file, Model::GrideProject::DefaultFolderFor(file));
     p->IsDirty = false;
     p->IsReadOnly = true;              // the program's own .pro is never written
     Core::Target target = [self currentTarget];
@@ -481,7 +488,7 @@ static const char* const kMainPattern = "^\\s*((int|void)?\\s*|fun\\s*<[^>]*>\\s
         {
             p = Model::GrideProject::CreateNew(GRStd(sheet.projectLocation), GRStd(sheet.projectName), sheet.language,
                                                GRStd(sheet.templateName), [sheet targets]);
-            Services::ProjectTemplates::Populate(p);
+            Services::ProjectTemplates::Populate(p, sheet.splitLayout, sheet.createHeader);
             // RIDE's settings: the compiler a project starts with and the installation's Compiler Options
             std::string word = Core::StringUtil::Trim(s->Env->DefaultCompiler);
             if (!word.empty() && !Core::StringUtil::EqualsIgnoreCase(word, "auto")
@@ -988,7 +995,7 @@ static const char* const kMainPattern = "^\\s*((int|void)?\\s*|fun\\s*<[^>]*>\\s
         {
             Model::WorkspacePtr w = me.session.workspace;
             Model::GrideProjectPtr p;
-            if (Core::PathUtil::HasExtension(file, ".pro")) p = Model::GrideProject::Load(file);
+            if (Core::PathUtil::HasExtension(file, ".pro") || Core::PathUtil::HasExtension(file, ".pjt")) p = Model::GrideProject::Load(file);
             else if (Model::VsProjectReader::IsVsProject(file)) p = Model::VsProjectReader::Read(file, w ? w->SolutionPath : std::string());
             else p = Model::CcsProjectReader::Read(file, s->Env->CcsCompilerRoot());
             if (!w) { [me setWorkspaceTo:Model::Workspace::ForSingleProject(p)]; return; }

@@ -22,6 +22,7 @@
 //  the main queue (the library has no GCD in it).
 // =============================================================================
 #pragma once
+#include "Block.h"
 #include "BuildMessage.h"
 #include "MacroExpander.h"
 #include "RideToolchain.h"
@@ -30,6 +31,9 @@
 #include "../Model/Workspace.h"
 #include "../Settings/GrideSettings.h"
 #include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <ctime>
 #include <condition_variable>
 #include <functional>
 #include <map>
@@ -47,13 +51,14 @@ namespace GRIDEm { namespace Services {
     class BuildRequest
     {
     public:
-        BuildRequest() : Config("Debug"), TargetKind(Core::Target::Windows), Action(BuildAction::Build) {}
+        BuildRequest() : Config("Debug"), TargetKind(Core::Target::Windows), Action(BuildAction::Build), DryRun(false) {}
         std::vector<Model::GrideProjectPtr> Projects;   // already in build order
         std::string Config;
         Core::Target TargetKind;
         BuildAction Action;
         std::string SingleFile;                         // for CompileFile ("" = none)
         std::string WorkspaceDir;
+        bool DryRun;                                    // Build > Dry Run: every command written, nothing run
     };
     typedef std::shared_ptr<BuildRequest> BuildRequestPtr;
 
@@ -68,6 +73,7 @@ namespace GRIDEm { namespace Services {
         bool Cancelled;
         double ElapsedSeconds;
         BuildAction Action;
+        bool DryRun;                   // a dry run: nothing was built, nothing is to follow it
         std::string Program;           // the last program built (or linked), for a run
 
         int Errors() const { return errors; }
@@ -147,6 +153,18 @@ namespace GRIDEm { namespace Services {
         static std::string Shown(const std::string& line, const std::string& projectDir);
         static const int MaxToolLines = 40;
 
+        // ---- the block (common/compile), as GRIDEd runs it ----------------
+        // where the block keeps the log of a project's builds (obj/<Config>/<Target>/<project>.build.log),
+        // for Build > Show Build Log; "" where the block does not plan the project
+        std::string LogFileOf(const Model::GrideProjectPtr& p, const std::string& config, Core::Target target,
+                              const std::string& workspaceDir);
+        // "" when the block plans this build; else why not (" " for what needs no saying)
+        std::string WhyNotBlock(const Model::GrideProjectPtr& p, const BuildRequestPtr& r) const;
+        // the program a build of the project writes, as the block plans it, else ProgramPath's
+        std::string PlannedProgram(const Model::GrideProjectPtr& p, const std::string& config, Core::Target target,
+                                   const std::string& workspaceDir);
+        static std::string OutlookWord();
+
     private:
         // one step's tool: the path, the template and the name, chosen by RIDE's rules
         struct Step
@@ -157,7 +175,7 @@ namespace GRIDEm { namespace Services {
         // one tool run of a compile step: decided before any tool runs, run on a worker, read back in project order
         struct ToolPass
         {
-            ToolPass() : Code(0), Ran(false) {}
+            ToolPass() : Code(0), Ran(false), Took(0) {}
             std::vector<std::string> Before;   // said before it: the "$ group (compiler)" line, "[cpp11]  a.cpp  ->  obj/a.s"
             std::string Command;
             ToolRunOptions Options;
@@ -169,6 +187,7 @@ namespace GRIDEm { namespace Services {
             std::vector<std::string> Lines;
             int Code;
             bool Ran;
+            double Took;                       // seconds it ran, for the log
         };
         // a source's compile and the assembly of what it wrote, one after the other on a worker
         struct CompileStep
@@ -184,6 +203,16 @@ namespace GRIDEm { namespace Services {
         void ThreadMain(std::vector<BuildRequestPtr> requests);
         void Say(const std::string& s);
         void Keep(const std::string& s);
+        // the project build's log, <obj folder>/<project>.build.log, as GRIDEd keeps it
+        void PrepareLog(const Model::GrideProjectPtr& p, const std::string& objDir);
+        void OpenLog();
+        void Log(const std::string& s);
+        void ShowCommand(const std::string& command, const std::string& workDir, const ToolRunOptions& options);
+        void LogExit(int rc, double seconds);
+        void EndLog(int result);
+        // a dry run's command, its variables said once, and a file a build would write
+        void DryCommand(const std::string& command, const std::string& workDir, const ToolRunOptions& options);
+        void DryFile(const std::string& file, const std::string& text);
         bool OutputHas(const std::string& part);
         void BeginTool(const std::string& source, const std::string& toolName);
         static ToolRunOptions ToolOptions(const ToolRunOptions& options, bool rideTool);
@@ -213,6 +242,13 @@ namespace GRIDEm { namespace Services {
         Step LinkerFor(const Settings::ToolchainSettingsPtr& tc, Core::Target t, bool debug, bool native, bool codeView,
                        bool microsoft);
         int BuildProject(const Model::GrideProjectPtr& p, const BuildRequestPtr& r, bool native);
+        int BuildOne(const Model::GrideProjectPtr& p, const BuildRequestPtr& r, bool native);
+        BlockPlanPtr PlanByBlock(const Model::GrideProjectPtr& p, const BuildRequestPtr& r, bool native);
+        int BuildByBlock(const Model::GrideProjectPtr& p, const BuildRequestPtr& r, bool native);
+        int RunBlockSteps(BlockPlan& plan);
+        bool ReadDiagnostics(const BlockStep& step, const std::string& text);
+        void SayLog(const std::vector<std::string>& lines);
+        int DryOne(const Model::GrideProjectPtr& p, const BuildRequestPtr& r);
         int HostLink(const Model::GrideProjectPtr& p, const Settings::ToolchainSettingsPtr& tc, MacroExpander& mx,
                      const ToolRunOptions& run, const Step& ld, std::vector<std::string>& objects,
                      const std::string& program, bool shalimarProgram, bool debug, const std::string& crt);
@@ -260,5 +296,14 @@ namespace GRIDEm { namespace Services {
         std::mutex stepLock;
         std::condition_variable stepDone;
         std::atomic<bool> busy;
+        bool dry;                           // the request being run is a dry run
+        std::vector<std::string> dryEnvironment;    // variables a dry run has said, with their values
+        std::mutex logLock;
+        FILE* logWriter;                    // the open build log, or null
+        std::string logPath;                // where it goes once a tool runs; "" when there is none
+        std::chrono::steady_clock::time_point logStart;
+        std::time_t logStartWall;
+        std::vector<std::string> loggedEnvironment;  // the variables the command before was given
+        std::string toolCommand;            // the command of the tool being read
     };
 }}

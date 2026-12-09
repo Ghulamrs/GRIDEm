@@ -39,7 +39,7 @@ namespace GRIDEm { namespace Services {
         if (t == "Shalimar Program") return "Shalimar micro-compiler program for any target.";
         if (t == "Shalimar Module") return "Reusable Shalimar unit.";
         if (t == "From C Source") return "Start empty, then use Tools > Convert > C to Shalimar.";
-        return "Only the .pro file and the src / inc / lib folders.";
+        return "Only the .pro file, with its groups and no files.";
     }
 
     std::vector<ItemTemplate> ProjectTemplates::Items()
@@ -48,7 +48,7 @@ namespace GRIDEm { namespace Services {
         r.push_back(ItemTemplate("C90 source file", ".c", "src"));
         r.push_back(ItemTemplate("C90 header file", ".h", "inc"));
         r.push_back(ItemTemplate("C++11 source file", ".cpp", "src"));
-        r.push_back(ItemTemplate("C++11 header file", ".hpp", "inc"));
+        r.push_back(ItemTemplate("C++11 header file", ".h", "inc"));
         r.push_back(ItemTemplate("Shalimar source file", ".shl", "src"));
         r.push_back(ItemTemplate("Assembly file", ".asm", "src"));
         r.push_back(ItemTemplate("Linker command file", ".cmd", "linker"));
@@ -56,32 +56,96 @@ namespace GRIDEm { namespace Services {
         return r;
     }
 
-    void ProjectTemplates::Populate(const Model::GrideProjectPtr& p)
+    std::vector<std::string> ProjectTemplates::Spellings(const std::string& folder)
+    {
+        if (folder == "src") return { "src", "Sources" };
+        if (folder == "inc") return { "inc", "Headers" };
+        if (folder == "linker") return { "linker", "Linker" };
+        if (folder == "doc") return { "doc", "Docs" };
+        return { folder };
+    }
+
+    std::string ProjectTemplates::GroupFor(const Model::GrideProjectPtr& p, const ItemTemplate& t)
+    {
+        std::vector<std::string> names = Spellings(t.Folder);
+        for (const std::string& n : names) { Model::ProjectFolderPtr f = p->FindFolder(n); if (f) return f->Name; }
+        bool flat = p->FindFolder("Sources") || p->FindFolder("Headers");
+        return flat ? names.back() : t.Folder;
+    }
+
+    std::string ProjectTemplates::DirFor(const Model::GrideProjectPtr& p, const std::string& group)
+    {
+        std::string dir = p->ProjectDir();
+        Model::ProjectFolderPtr f = p->FindFolder(group);
+        if (f && !f->Entries.empty())
+        {
+            std::string sub = Paths::DirectoryName(f->Entries[0]);
+            return sub.empty() || Paths::IsRooted(sub) ? dir : Paths::Combine(dir, sub);
+        }
+        if (Paths::IsDirectory(Paths::Combine(dir, group))) return Paths::Combine(dir, group);
+        for (const char* n : { "Sources", "Headers", "Linker", "Docs", "linker", "doc" })
+            if (StringUtil::EqualsIgnoreCase(group, n)) return dir;
+        return Paths::Combine(dir, group);
+    }
+
+    void ProjectTemplates::IncludeInc(const Model::GrideProjectPtr& p)
+    {
+        for (const std::string& i : p->Includes)
+        {
+            std::string t = i;
+            while (!t.empty() && (t.back() == '/' || t.back() == '\\')) t.pop_back();
+            if (StringUtil::EqualsIgnoreCase(t, "inc")) return;
+        }
+        p->Includes.push_back("inc");
+    }
+
+    void ProjectTemplates::Populate(const Model::GrideProjectPtr& p, bool split, bool header)
     {
         std::string t = p->Template;
         std::string dir = p->ProjectDir();
-        if (t == "Empty Project" || t == "From C Source") { p->Save(); return; }
+        std::string srcDir = split ? Paths::Combine(dir, "src") : dir;
+        std::string incDir = split ? Paths::Combine(dir, "inc") : dir;
+        std::string srcGroup = SourceGroup(split);
+        std::string incGroup = HeaderGroup(split);
+
+        if (t == "Empty Project" || t == "From C Source")
+        {
+            // the groups of the layout, with nothing in them yet; Add New Item fills them where they are
+            if (split) Core::PathUtil::EnsureDirectory(srcDir);
+            p->GetOrAddFolder(srcGroup);
+            if (p->Lang != Language::Shalimar)
+            {
+                if (split) { Core::PathUtil::EnsureDirectory(incDir); IncludeInc(p); }
+                p->GetOrAddFolder(incGroup);
+            }
+            p->Save();
+            return;
+        }
 
         if (p->Lang == Language::Shalimar)
         {
-            std::string name = "main.shl";
-            if (t == "Shalimar Module") name = "module.shl";
-            Write(p, Paths::Combine(dir, "src/" + name), ShalimarStarter(p->Name, t == "Shalimar Module"), "src");
+            std::string name = t == "Shalimar Module" ? "module.shl" : "main.shl";
+            Write(p, Paths::Combine(srcDir, name), ShalimarStarter(p->Name, t == "Shalimar Module"), srcGroup);
         }
         else
         {
             bool cpp = p->Lang == Language::Cpp11;
-            std::string hdrExt = cpp ? ".hpp" : ".h";
             std::string srcExt = cpp ? ".cpp" : ".c";
             std::string baseName = StringUtil::ToLower(p->Name);
-            Write(p, Paths::Combine(dir, "inc/" + baseName + hdrExt), Header(p->Name), "inc");
+            // a header is .h in C and in C++ alike
+            std::string hdrName = header ? baseName + ".h" : std::string();
+            if (split) { Core::PathUtil::EnsureDirectory(incDir); IncludeInc(p); }
+            if (header) Write(p, Paths::Combine(incDir, hdrName), Header(p->Name), incGroup);
             if (t == "Static Library")
-                Write(p, Paths::Combine(dir, "src/" + baseName + srcExt), LibrarySource(p->Name, baseName + hdrExt), "src");
+            {
+                Write(p, Paths::Combine(srcDir, baseName + srcExt), LibrarySource(p->Name, hdrName), srcGroup);
+                if (split) { Core::PathUtil::EnsureDirectory(Paths::Combine(dir, "lib")); p->GetOrAddFolder("lib"); }
+            }
             else
-                Write(p, Paths::Combine(dir, "src/main" + srcExt), MainSource(p, t == "DSP Application (C6747)", baseName + hdrExt), "src");
+                Write(p, Paths::Combine(srcDir, "main" + srcExt), MainSource(p, t == "DSP Application (C6747)", hdrName), srcGroup);
             bool c6747 = std::find(p->Targets.begin(), p->Targets.end(), Core::Target::C6747) != p->Targets.end();
             if (t == "DSP Application (C6747)" || c6747)
-                Write(p, Paths::Combine(dir, "c6747.cmd"), LinkerCmd(), "linker");
+                Write(p, Paths::Combine(dir, "c6747.cmd"), LinkerCmd(), LinkerGroup(split));
         }
         p->Save();
     }
@@ -135,7 +199,7 @@ namespace GRIDEm { namespace Services {
         std::string sb;
         if (cpp) sb += "// main.cpp - " + p->Name + " (C++11)\r\n";
         else sb += "/* main.c - " + p->Name + " (C90) */\r\n";
-        sb += "#include \"" + header + "\"\r\n";
+        if (!header.empty()) sb += "#include \"" + header + "\"\r\n";
         if (!dsp) sb += "#include <stdio.h>\r\n";
         sb += "\r\n";
         if (dsp)
@@ -156,6 +220,7 @@ namespace GRIDEm { namespace Services {
 
     std::string ProjectTemplates::LibrarySource(const std::string& name, const std::string& header)
     {
+        if (header.empty()) return "/* " + name + " library */\r\n\r\n";
         return "/* " + name + " library */\r\n#include \"" + header + "\"\r\n\r\n";
     }
 

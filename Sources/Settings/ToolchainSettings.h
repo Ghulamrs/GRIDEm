@@ -42,7 +42,7 @@ namespace GRIDEm { namespace Settings {
         std::string DebugAssembler;    // clang, for a Debug build's CodeView on x86_64-windows
         std::string DebugLinker;       // Microsoft's link.exe
         std::string Runtime;           // a runtime library file handed to the link
-        std::string RuntimeDir;        // RTS6x's directory, lnk6x's -i (lib/rts6x-tms6747)
+        std::string RuntimeDir;        // RTS6x's directory, lnk6x's -i (lib/tms6747)
         std::string Simulator;         // sim6747: runs the linked .out
         std::string Emulator;          // vm6747: runs the assembly, and is the tms6747 debugger (--debug)
         std::string Debugger;          // cdb for x86_64-windows, lldb on the Mac

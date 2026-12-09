@@ -78,6 +78,11 @@ for layer in LIB_LAYERS:
     lib_sources += files_in('Sources/' + layer, ['.cpp'])
     lib_headers += files_in('Sources/' + layer, ['.h'])
 lib_sources += files_in('Sources/Platform', ['.mm'])
+# the block, common/compile (GRIDEd's compile.dll): its portable sources, host.cpp being Windows' machine
+BLOCK = '../common/compile'
+block_sources = [p for p in files_in(BLOCK + '/src', ['.cpp']) if not p.endswith('/host.cpp')]
+lib_sources += block_sources
+lib_headers += files_in(BLOCK + '/src', ['.h']) + files_in(BLOCK, ['.h'])
 ui_sources = files_in('Sources/UI', ['.mm'], recursive=True)
 ui_headers = files_in('Sources/UI', ['.h'], recursive=True)
 test_sources = files_in('Tests', ['.mm'])
@@ -151,7 +156,10 @@ main_group = add(oid('group', 'main'), {'isa': 'PBXGroup', 'sourceTree': '<group
 def build_files(target, paths, phase):
     keys = []
     for p in paths:
-        keys.append(add(oid('buildfile', target, phase, p), {'isa': 'PBXBuildFile', 'fileRef': fileref[p]}))
+        bf = {'isa': 'PBXBuildFile', 'fileRef': fileref[p]}
+        # the block's sources are not GRIDEm's to change: their one deprecation (sprintf) is no error here
+        if p in block_sources: bf['settings'] = {'COMPILER_FLAGS': '-Wno-deprecated-declarations'}
+        keys.append(add(oid('buildfile', target, phase, p), bf))
     return keys
 
 def phase(target, kind, files):
@@ -190,6 +198,9 @@ def script_phase(target, name, body):
 # ---- build settings ----------------------------------------------------------------------
 COMMON = {
     'ALWAYS_SEARCH_USER_PATHS': 'NO',
+    # no header map: on a disk that ignores case it hands the block's "json.h" GRIDEm's Json.h; every
+    # include here names its file from the including one's folder or from HEADER_SEARCH_PATHS
+    'USE_HEADERMAP': 'NO',
     'CLANG_CXX_LANGUAGE_STANDARD': 'c++14',
     'CLANG_CXX_LIBRARY': 'libc++',
     'CLANG_ENABLE_OBJC_ARC': 'YES',
@@ -197,7 +208,8 @@ COMMON = {
     'GCC_TREAT_WARNINGS_AS_ERRORS': 'YES',
     'OTHER_CPLUSPLUSFLAGS': ['$(OTHER_CFLAGS)', '-pedantic'],
     'WARNING_CFLAGS': ['-Wall', '-Wextra'],
-    'HEADER_SEARCH_PATHS': ['$(SRCROOT)/Sources'],
+    'HEADER_SEARCH_PATHS': ['$(SRCROOT)/Sources', '$(SRCROOT)/../common/compile'],
+    'GCC_PREPROCESSOR_DEFINITIONS': ['GRIDE_COMPILE_STATIC', '$(inherited)'],
     'MACOSX_DEPLOYMENT_TARGET': '13.0',
     'SDKROOT': 'macosx',
     'CODE_SIGN_IDENTITY': '-',
@@ -215,7 +227,7 @@ def configs(owner, debug_extra, release_extra):
 
 project_debug = dict(COMMON, **{'DEBUG_INFORMATION_FORMAT': 'dwarf', 'GCC_OPTIMIZATION_LEVEL': '0',
                                 'ONLY_ACTIVE_ARCH': 'YES', 'ENABLE_TESTABILITY': 'YES',
-                                'GCC_PREPROCESSOR_DEFINITIONS': ['DEBUG=1', '$(inherited)']})
+                                'GCC_PREPROCESSOR_DEFINITIONS': ['DEBUG=1', 'GRIDE_COMPILE_STATIC', '$(inherited)']})
 project_release = dict(COMMON, **{'DEBUG_INFORMATION_FORMAT': 'dwarf-with-dsym', 'GCC_OPTIMIZATION_LEVEL': 's'})
 
 lib_settings = {'PRODUCT_NAME': 'GRIDEm', 'EXECUTABLE_PREFIX': 'lib', 'SKIP_INSTALL': 'YES'}

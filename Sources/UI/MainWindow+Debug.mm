@@ -116,7 +116,8 @@ using namespace GRIDEm;
     Settings::GrideSettingsPtr s = self.session.settings;
     Core::Target t = [self currentTarget];
     Model::BuildConfigurationPtr cfg = p->GetConfiguration(GRStd([self currentConfig]), t);
-    std::string program = Services::BuildEngine::ProgramPath(p, cfg);
+    // where the build wrote it: the block's plan for a .pro it plans, else the configuration's folders
+    std::string program = self.session.engine->PlannedProgram(p, GRStd([self currentConfig]), t, self.session.workspace->Directory());
     Settings::ToolchainSettingsPtr tc = s->Toolchain(t);
     bool emulated = Services::RideToolchain::IsEmulated(t);
 
@@ -332,7 +333,8 @@ using namespace GRIDEm;
     self.session.debugger->Stop();
     Model::GrideProjectPtr p = self.session.workspace ? [self runProject] : Model::GrideProjectPtr();
     if (p)
-        [self launchDebugger:GRNS(Services::BuildEngine::ProgramPath(p, p->GetConfiguration(GRStd([self currentConfig]), [self currentTarget])))];
+        [self launchDebugger:GRNS(self.session.engine->PlannedProgram(p, GRStd([self currentConfig]), [self currentTarget],
+                                                                      self.session.workspace->Directory()))];
 }
 
 - (void)debugRunToCursor

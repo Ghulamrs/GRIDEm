@@ -2,6 +2,7 @@
 //  ToolVersions.cpp - see ToolVersions.h
 // =============================================================================
 #include "ToolVersions.h"
+#include "Block.h"
 #include "../Core/StringUtil.h"
 #include "../Platform/CommandLine.h"
 #include "../Platform/Paths.h"
@@ -19,7 +20,7 @@ namespace GRIDEm { namespace Services {
 
     std::vector<std::string> ToolVersions::Names()
     {
-        return std::vector<std::string>{ "c90", "cpp11", "shalimar", "c2s", "asm6x", "lnk6x", "sim6747", "vm6747", "masm", "link" };
+        return std::vector<std::string>{ "cpp11", "c90", "shalimar", "c2s", "masm", "link", "asm6x", "lnk6x", "ar6x", "sim6747", "vm6747" };
     }
 
     // (?<![\w.])(\d+\.\d+(?:\.\d+)?)(?![\w.]) by hand: where it starts and how long it is
@@ -72,14 +73,7 @@ namespace GRIDEm { namespace Services {
             }
             if (!v.Version.empty()) break;
         }
-        // a program that does not say its version goes with the IDE's (masm, link)
-        if (v.Version.empty())
-        {
-            v.Version = IdeVersion;
-            v.Description = name == "masm" ? "x64 assembler - GRIDE's version"
-                          : name == "link" ? "x64 linker - GRIDE's version"
-                          : "GRIDE's version";
-        }
+        if (v.Version.empty()) v.Description = "no version, not this release's";
         return v;
     }
 
@@ -89,18 +83,83 @@ namespace GRIDEm { namespace Services {
         return s + std::string(width - s.size(), ' ');
     }
 
+    // A runtime library: the string `name x.y - what it is` among its bytes, as GRIDEd's About box reads it
+    ToolVersion ToolVersions::AskLibrary(const std::string& name, const std::vector<std::string>& files)
+    {
+        ToolVersion v;
+        v.Name = name;
+        bool any = false;
+        for (const std::string& file : files)
+        {
+            std::string text, error;
+            if (!Paths::IsFile(file) || !Paths::ReadFile(file, text, error)) continue;
+            any = true;
+            std::string lead = name + " ";
+            for (size_t at = text.find(lead); at != std::string::npos; at = text.find(lead, at + 1))
+            {
+                if (at > 0 && (StringUtil::IsIdentifierChar(text[at - 1]))) continue;
+                size_t end = at;
+                while (end < text.size() && end - at < 200 && text[end] >= ' ' && text[end] < 127) end++;
+                std::string line = text.substr(at, end - at);
+                size_t vat = 0, length = 0;
+                if (!FindVersion(line, vat, length) || vat != lead.size()) continue;
+                size_t dash = line.find(" - ", vat + length);
+                if (dash != vat + length) continue;
+                v.Version = line.substr(vat, length);
+                v.Description = line.substr(dash + 3);
+                return v;
+            }
+        }
+        v.Description = any ? "no version, not this release's" : "not found beside GRIDEm";
+        return v;
+    }
+
+    static std::string PadLine(const ToolVersion& v)
+    {
+        return "  " + PadRight(v.Name, 9) + " " + PadRight(v.Version.empty() ? "-" : v.Version, 6) + " " + v.Description + "\n";
+    }
+
+    // where the runtime libraries lie: beside the programs, or in the bundle's Resources
+    static std::string LibDir(const std::string& dir)
+    {
+        const std::string tries[] = { Paths::Combine(dir, "../Resources/lib"), Paths::Combine(dir, "../lib"), Paths::Combine(dir, "lib") };
+        for (const std::string& t : tries)
+            if (Paths::IsFile(Paths::Combine(t, "tms6747/rts6x.lib")) || Paths::IsFile(Paths::Combine(t, "shmrt-arm64-darwin.a"))) return t;
+        return Paths::Combine(dir, "lib");
+    }
+
     std::string ToolVersions::Text(const std::string& dir, const std::string& settingsPath)
     {
         std::string sb;
         sb += std::string("Version ") + IdeVersion + "\n";
         sb += std::string(Author) + "\n\n";
         sb += "C90, C++11 and Shalimar for macOS and the TMS320C6747.\n\n";
-        sb += "Toolchain - as each program reports itself\n";
-        for (const std::string& n : Names())
+        std::vector<std::string> names = Names();
+        sb += "Compilers\n";
+        for (size_t i = 0; i < 4; i++) sb += PadLine(Ask(dir, names[i]));
+        sb += "\nOther tools\n";
+        for (size_t i = 4; i < 9; i++) sb += PadLine(Ask(dir, names[i]));
         {
-            ToolVersion v = Ask(dir, n);
-            sb += "  " + PadRight(v.Name, 9) + " " + PadRight(v.Version.empty() ? "-" : v.Version, 6) + " " + v.Description + "\n";
+            // the block, common/compile, which plans the builds: linked into GRIDEm, so its own line
+            ToolVersion b;
+            b.Name = "compile";
+            std::string line = Block::Version();          // "compile 1.10 - plans GRIDE's build commands"
+            size_t at = 0, length = 0;
+            if (FindVersion(line, at, length))
+            {
+                b.Version = line.substr(at, length);
+                size_t dash = line.find(" - ", at);
+                b.Description = dash == std::string::npos ? std::string() : line.substr(dash + 3);
+            }
+            sb += PadLine(b);
         }
+        sb += "\nRuntime, library, debug\n";
+        std::string lib = LibDir(dir);
+        std::string tms = Paths::Combine(lib, "tms6747");
+        sb += PadLine(AskLibrary("RTS6x", { Paths::Combine(tms, "rts6x.lib") }));
+        sb += PadLine(AskLibrary("printf6x", { Paths::Combine(tms, "printf6x.lib") }));
+        sb += PadLine(AskLibrary("shmrt", { Paths::Combine(lib, "shmrt-arm64-darwin.a"), Paths::Combine(tms, "shmrt6x.lib") }));
+        for (size_t i = 9; i < names.size(); i++) sb += PadLine(Ask(dir, names[i]));
         sb += "\nGRIDEm for macOS - C++14 and AppKit\n";
         if (!settingsPath.empty()) sb += "Settings: " + settingsPath + "\n";
         return StringUtil::TrimEnd(sb);

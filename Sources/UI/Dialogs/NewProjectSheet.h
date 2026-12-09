@@ -20,5 +20,7 @@
 @property (nonatomic, readonly) NSString* templateName;
 @property (nonatomic, readonly) BOOL newWorkspace;
 @property (nonatomic, readonly) BOOL importCcs;     // the caller opens File > Open > CCS Project
+@property (nonatomic, readonly) BOOL splitLayout;   // sources in src/, headers in inc/ (else every file beside the .pro)
+@property (nonatomic, readonly) BOOL createHeader;  // <name>.h, included from the first source
 - (std::vector<GRIDEm::Core::Target>)targets;
 @end

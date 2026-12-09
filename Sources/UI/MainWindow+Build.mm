@@ -110,6 +110,127 @@ using namespace GRIDEm;
     [self startBuild:Services::BuildAction::CompileFile projects:one singleFile:file];
 }
 
+// Build > Preprocess File (GRIDEd's PreprocessFile): the file as the compiler read it after its #includes and
+// macros, written as <name>.pp in the objects' folder and opened. It is a Compile of the one file with
+// GRIDE_PREPROCESS_DIR set for the compiler, which writes the text and compiles on - so the options, the
+// include folders and the defines are the project's own.
+- (void)preprocessFile
+{
+    if (![self ensureProgram]) return;
+    NSString* file = [self selectedFile];
+    GRSourceDocument* d = self.editorArea.activeDocument;
+    if (file == nil && d != nil) file = d.path;
+    if (file == nil) return;
+    std::string ext = Core::StringUtil::ToLower(Platform::Paths::Extension(GRStd(file)));
+    if (ext != ".c" && ext != ".cpp" && ext != ".cc" && ext != ".cxx" && ext != ".c++")
+    {
+        GRShowMessage(self.window, @"Preprocess File", [file.lastPathComponent stringByAppendingString:@" is neither a C nor a C++ source: Preprocess File is for those."]);
+        return;
+    }
+    Model::GrideProjectPtr p = self.session.workspace ? self.session.workspace->FindProjectForFile(GRStd(file)) : Model::GrideProjectPtr();
+    if (!p) { GRShowMessage(self.window, @"Preprocess File", @"This file is not part of any project in the workspace."); return; }
+    std::string dir = p->ToAbsolute(p->GetConfiguration(GRStd([self currentConfig]), [self currentTarget])->ObjDir);
+    Platform::Paths::CreateDirectories(dir);
+    if (!Platform::Paths::IsDirectory(dir))
+    {
+        GRShowMessage(self.window, @"Preprocess File", [@"The preprocessed file cannot be written in " stringByAppendingString:GRNS(dir)]);
+        return;
+    }
+    std::string pp = Platform::Paths::Combine(dir, Platform::Paths::FileNameWithoutExtension(GRStd(file)) + ".pp");
+    if (Platform::Paths::IsFile(pp)) Platform::Paths::DeleteFile(pp);
+    self.preprocessOpen = GRNS(pp);
+    setenv("GRIDE_PREPROCESS_DIR", dir.c_str(), 1);
+    std::vector<Model::GrideProjectPtr> one(1, p);
+    if (![self startBuild:Services::BuildAction::CompileFile projects:one singleFile:file])
+    {
+        self.preprocessOpen = nil;
+        unsetenv("GRIDE_PREPROCESS_DIR");
+    }
+}
+
+// Build > Dry Run Project (GRIDEd's DryRun): the build as a script - every command a full build of the project
+// and what it depends on would run, written whole - and nothing run
+- (void)dryRun
+{
+    Model::GrideProjectPtr p = [self contextProject];
+    if (!p || !self.session.workspace || self.session.isBuilding) return;
+    [self startDryRun:self.session.workspace->BuildOrderFor(p)];
+}
+
+// Build > Dry Run Workspace: the same for every project of the workspace, in the order a build takes them
+- (void)dryRunWorkspace
+{
+    if (!self.session.workspace || self.session.isBuilding) return;
+    [self startDryRun:self.session.workspace->BuildOrder()];
+}
+
+// the dry run goes the way a build goes - the engine's thread, the Output pane - with the request marked: no tool
+// is started, nothing is cleaned or written, the Issues list is not touched and nothing follows it
+- (void)startDryRun:(const std::vector<Model::GrideProjectPtr>&)projects
+{
+    Model::WorkspacePtr w = self.session.workspace;
+    if (!w || projects.empty()) return;
+    [self saveWorkspace];        // the block reads the .pro: what Project Settings changed must be in it
+    Services::BuildRequestPtr r = std::make_shared<Services::BuildRequest>();
+    r->Projects = projects;
+    r->Config = GRStd([self currentConfig]);
+    r->TargetKind = [self currentTarget];
+    r->Action = Services::BuildAction::Build;
+    r->WorkspaceDir = w->Directory();
+    r->DryRun = true;
+    self.afterBuild = GRAfterNothing;
+    [self.outputView clear:@"Build"];
+    [self.outputView showSource:@"Build"];
+    [self showPane:@"Output"];
+    [self setStatus:@"Dry run..."];
+    if (![self.session startBuild:r]) [self setStatus:@"A build is already running"];
+}
+
+// Build > Show Build Log: the log of the project's last build for the configuration and target chosen, as the
+// block kept it - every step, its whole command line, all its tool wrote - opened as a document
+- (void)showBuildLog
+{
+    Model::GrideProjectPtr p = [self contextProject];
+    Model::WorkspacePtr w = self.session.workspace;
+    if (!p || !w) return;
+    std::string file = self.session.engine->LogFileOf(p, GRStd([self currentConfig]), [self currentTarget], w->Directory());
+    if (file.empty())
+    {
+        GRShowMessage(self.window, @"Build Log", @"The build log is kept for GRIDE projects (.pro) that the block plans; this project has none.");
+        return;
+    }
+    if (!Platform::Paths::IsFile(file))
+    {
+        GRShowMessage(self.window, @"Build Log", [NSString stringWithFormat:@"No build of %@ for %@ | %@ has left a log yet:\n%@",
+                      GRNS(p->Name), [self currentConfig], GRNS(Core::TargetInfo::Name([self currentTarget])), GRNS(file)]);
+        return;
+    }
+    [self openDocument:GRNS(file) line:0];
+}
+
+// Build > Show Map File (GRIDEd's ShowMapFile): every link for the C6747 leaves <program>.map beside the .out -
+// lnk6x --map, asked for by toolchain.json. The C6747 is built on Windows, not on the Mac: here it says so, or
+// opens the map a build on Windows left in the project.
+- (void)showMapFile
+{
+    Model::GrideProjectPtr p = [self contextProject];
+    if (!p) return;
+    Core::Target t = [self currentTarget];
+    if (!Services::RideToolchain::IsEmulated(t))
+    {
+        GRShowMessage(self.window, @"Map File", @"A map file is written for a TMS320C6747 program, by its linker lnk6x - a target GRIDEd builds on Windows, not GRIDEm.");
+        return;
+    }
+    std::string map = Platform::Paths::ChangeExtension(Services::BuildEngine::ProgramPath(p, p->GetConfiguration(GRStd([self currentConfig]), t)), ".map");
+    if (!Platform::Paths::IsFile(map))
+    {
+        GRShowMessage(self.window, @"Map File", [NSString stringWithFormat:@"No link of %@ for %@ has left a map yet - build the project:\n%@",
+                      GRNS(p->Name), [self currentConfig], GRNS(map)]);
+        return;
+    }
+    [self openDocument:GRNS(map) line:0];
+}
+
 // runs the checked project | config | target combinations one after another
 - (void)batchBuild
 {
@@ -197,10 +318,21 @@ using namespace GRIDEm;
 
 - (void)sessionBuildFinished:(const Services::BuildSummaryPtr&)s
 {
+    if (s->DryRun) { [self setStatus:@"Dry run only - nothing was built"]; self.afterBuild = GRAfterNothing; return; }
     if (s->Cancelled) [self setStatus:@"Build cancelled"];
     else if (s->Ok()) [self setStatus:[NSString stringWithFormat:@"Build succeeded  (%d warning(s))", s->Warnings()]];
     else [self setStatus:[NSString stringWithFormat:@"Build failed  (%d error(s), %d warning(s))", s->Errors(), s->Warnings()]];
     if (s->Errors() > 0) [self showPane:@"ErrorList"];
+    if (self.preprocessOpen != nil)
+    {
+        // Preprocess File: the text is written before the compile reads it, so it is there after an error too
+        NSString* pp = self.preprocessOpen;
+        self.preprocessOpen = nil;
+        unsetenv("GRIDE_PREPROCESS_DIR");
+        if (Platform::Paths::IsFile(GRStd(pp))) { [self navigateTo:pp line:1 column:1]; [self setStatus:[@"Preprocessed: " stringByAppendingString:pp]]; }
+        else [self.outputView append:[NSString stringWithFormat:@"no preprocessed file was written: %@ - the compiler of this file does not write one (c90 and cpp11 do)", pp]
+                              source:@"Build"];
+    }
     [self.editorArea refreshGutters];
     // RIDE puts the caret on the first error, opening the file when nothing has
     if (!s->Ok() && !s->Cancelled && self.session.settings->Env->JumpToFirstError)
@@ -224,8 +356,8 @@ using namespace GRIDEm;
     if (next == GRAfterDebug || next == GRAfterDebugAtEntry)
     {
         Model::GrideProjectPtr p = [self runProject];
-        [self launchDebugger:GRNS(Services::BuildEngine::ProgramPath(p, p->GetConfiguration(GRStd([self currentConfig]),
-                                                                                             [self currentTarget])))
+        [self launchDebugger:GRNS(self.session.engine->PlannedProgram(p, GRStd([self currentConfig]), [self currentTarget],
+                                                                      self.session.workspace->Directory()))
                      atEntry:next == GRAfterDebugAtEntry];
     }
     else if (next == GRAfterRun || next == GRAfterEmulate || next == GRAfterVerify) [self runChosen:next];

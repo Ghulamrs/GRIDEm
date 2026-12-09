@@ -1,8 +1,7 @@
 // =============================================================================
 //  ToolVersions.h - Help > About: the IDE's own version and each toolchain
 //  program's, as the program reports it itself (--version, else its banner
-//  with no arguments). Nothing is written down here but the IDE's own 1.0,
-//  which a program that reports no version of its own goes with.
+//  with no arguments). The libraries are read for their own line, and the block (common/compile) says its own.
 //  (GRIDEd's Services/ToolVersions.h, namespace GrideAbout there)
 // =============================================================================
 #pragma once
@@ -27,6 +26,8 @@ namespace GRIDEm { namespace Services {
         static std::vector<std::string> Names();
         // the program in dir asked for its version: --version first, then no arguments
         static ToolVersion Ask(const std::string& dir, const std::string& name);
+        // a runtime library read for its line, `name x.y - what it is`, in each file in turn
+        static ToolVersion AskLibrary(const std::string& name, const std::vector<std::string>& files);
         // the whole About text below the title: version, author, the toolchain table, the framework
         static std::string Text(const std::string& dir, const std::string& settingsPath);
 

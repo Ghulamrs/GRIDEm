@@ -206,6 +206,11 @@ static NSArray<NSString*>* StepItems()
     };
 
     _outputView = [[GROutputView alloc] init];
+    // a change of a project's files that wrote something worth saying (GRIDEd's OnProjectFilesSaid)
+    Model::GrideProject::Said = [weakSelf](const std::string& line) {
+        NSString* text = [NSString stringWithUTF8String:line.c_str()];
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf.outputView append:text source:@"Build"]; });
+    };
     _outputView.navigate = ^(NSString* file, NSInteger line, NSInteger column) { [weakSelf navigateTo:file line:line column:column]; };
     _outputView.inputEntered = ^(NSString* line) {
         GRMainWindowController* me = weakSelf;
@@ -1009,6 +1014,17 @@ static NSArray<NSString*>* StepItems()
 - (void)windowDidBecomeKey:(NSNotification*)notification
 {
     (void)notification;
+    // the files a project's patterns give are looked up again when the window comes forward (the common
+    // design's 3.4): a file another program put into a project's folder, or took out of it, is then in the
+    // navigator without the .pro being touched (GRIDEd's CheckProjectFiles)
+    Model::WorkspacePtr w = _session.workspace;
+    if (w)
+    {
+        bool changed = false;
+        for (const Model::GrideProjectPtr& p : w->Projects)
+            if (p && p->ResolveFiles()) changed = true;
+        if (changed) [self refreshProjectViews];
+    }
     if (_checkingDisk) return;
     _checkingDisk = YES;
     NSMutableArray<GRSourceDocument*>* changed = [NSMutableArray array];

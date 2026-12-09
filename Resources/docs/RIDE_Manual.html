@@ -233,10 +233,7 @@ a{color:inherit;text-decoration:none}}
 </ul>
 <p><strong>What it refuses — the exclusions (each refused by name):</strong></p>
 <ul>
-<li><strong><code>dynamic_cast</code> to a reference</strong> — it has no null to return, so it is refused rather than half-implemented; use the pointer form and test for null.</li>
-<li><strong><code>dynamic_cast</code> naming a class with more than one base</strong> — that needs <code>__vmi_class_type_info</code>, which is not emitted; refused.</li>
 <li>**A member <em>class</em> template** — refused (a member <em>function</em> template is fine).</li>
-<li><strong>A trailing return type</strong> <code>auto f(int) -&gt; int</code> — refused (documented exclusion).</li>
 <li><strong>Objects that would run code before <code>main</code></strong> in the forms the compiler does not do dynamic initialisation for — refused by name.</li>
 <li><strong>C++14 and C++17 forms</strong> — refused <em>naming the standard version</em>, because the target is C++11 (e.g. C++14 <code>constexpr</code> relaxations, C++14/17-only syntax).</li>
 <li><strong>Eight keywords the parser has no rule for yet</strong> — refused by name as "does not begin an expression" / "not supported yet" (see <code>pending[]</code> in the parser).</li>

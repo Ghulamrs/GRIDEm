@@ -5,6 +5,7 @@
 #include "../Core/PathUtil.h"
 #include "../Platform/Paths.h"
 #include <algorithm>
+#include <stdexcept>
 
 namespace GRIDEm { namespace Model {
 
@@ -133,7 +134,14 @@ namespace GRIDEm { namespace Model {
     {
         if (IsCcs() && Ccs) return Ccs->ReportLines;
         if (IsVs() && Vs) return Vs->ReportLines;
-        if (IsRide()) return RideReportLines;
+        // a .pro of the one format says nothing on opening, as in GRIDEd; a .pjt says what is not honoured of it
+        if (IsCcs3())
+        {
+            // what GRIDE does not honour of the .pjt, as the block said it
+            std::vector<std::string> r;
+            for (const std::string& n : RideReportLines) r.push_back(Name + ".pjt: " + n);
+            return r;
+        }
         return std::vector<std::string>();
     }
 
@@ -217,11 +225,77 @@ namespace GRIDEm { namespace Model {
         return "src";
     }
 
+    std::function<void(const std::string& line)> GrideProject::Said;
+
+    Services::BlockEntries GrideProject::Held() const
+    {
+        Services::BlockEntries h;
+        for (const ProjectFolderPtr& f : Folders) { h.Groups.push_back(f->Name); h.Entries.push_back(f->Entries); }
+        h.Exclude = Exclude;
+        return h;
+    }
+
+    static bool Wildcard(const std::string& entry) { return entry.find_first_of("*?") != std::string::npos; }
+
+    bool GrideProject::ResolveFiles()
+    {
+        if (IsImported() || FilePath.empty()) return false;
+        std::vector<Services::BlockListed> listed;
+        bool asked = true;
+        try { listed = Services::Block::Files(FilePath, Held()); } catch (const std::exception&) { asked = false; }
+        bool changed = false;
+        for (const ProjectFolderPtr& f : Folders)
+        {
+            std::vector<std::string> now;
+            if (!asked)
+            {
+                // without the block the names stand, and a pattern gives nothing
+                for (const std::string& e : f->Entries) if (!Wildcard(e)) now.push_back(e);
+            }
+            else
+                for (const Services::BlockListed& l : listed)
+                    if (StringUtil::EqualsIgnoreCase(l.Group, f->Name)) now.insert(now.end(), l.Files.begin(), l.Files.end());
+            if (now != f->Files) { f->Files = now; changed = true; }
+        }
+        return changed;
+    }
+
+    void GrideProject::Apply(const Services::BlockEntries& answer)
+    {
+        for (size_t g = 0; g < answer.Groups.size(); g++)
+            GetOrAddFolder(answer.Groups[g])->Entries = g < answer.Entries.size() ? answer.Entries[g] : std::vector<std::string>();
+        Exclude = answer.Exclude;
+        IsDirty = true;
+        ResolveFiles();
+        if (!answer.Note.empty() && Said) Said(Name + ": " + answer.Note);
+    }
+
+    void GrideProject::AddNamedFile(const std::string& abs, const std::string& folderName)
+    {
+        ProjectFolderPtr f = GetOrAddFolder(folderName.empty() ? DefaultFolderFor(abs) : folderName);
+        std::string rel = ToRelative(abs);
+        f->Entries.push_back(rel);
+        f->Files.push_back(rel);
+        IsDirty = true;
+    }
+
     bool GrideProject::AddFile(const std::string& abs, const std::string& folderName)
     {
         if (IsReadOnly || ContainsFile(abs)) return false;
         std::string folder = folderName.empty() ? DefaultFolderFor(abs) : folderName;
-        GetOrAddFolder(folder)->Files.push_back(ToRelative(abs));
+        ProjectFolderPtr f = GetOrAddFolder(folder);
+        if (IsImported() || FilePath.empty() || !Paths::IsDirectory(ProjectDir()))
+        {
+            std::string rel = ToRelative(abs);
+            f->Entries.push_back(rel);
+            f->Files.push_back(rel);
+        }
+        else
+        {
+            Services::BlockEntries a = Services::Block::WithFile(FilePath, Held(), folder, abs);
+            if (a.Changed) Apply(a);
+            else ResolveFiles();
+        }
         IsDirty = true;
         return true;
     }
@@ -229,10 +303,19 @@ namespace GRIDEm { namespace Model {
     bool GrideProject::RemoveFile(const std::string& abs)
     {
         if (IsReadOnly) return false;
+        // a named entry is taken out; a file a pattern gives goes into "exclude"
+        if (!IsImported() && !FilePath.empty())
+        {
+            Services::BlockEntries a = Services::Block::WithoutFile(FilePath, Held(), abs);
+            if (!a.Changed) return false;
+            Apply(a);
+            return true;
+        }
         for (const ProjectFolderPtr& f : Folders)
             for (size_t i = 0; i < f->Files.size(); i++)
                 if (PathUtil::SamePath(ToAbsolute(f->Files[i]), abs))
                 {
+                    f->Entries.erase(std::remove(f->Entries.begin(), f->Entries.end(), f->Files[i]), f->Entries.end());
                     f->Files.erase(f->Files.begin() + (long)i);
                     IsDirty = true;
                     return true;
@@ -242,10 +325,18 @@ namespace GRIDEm { namespace Model {
 
     bool GrideProject::RenameFile(const std::string& oldAbs, const std::string& newAbs)
     {
+        // a named entry follows the file; a file a pattern gives needs nothing written, only looking again
+        if (!IsImported() && !FilePath.empty())
+        {
+            Services::BlockEntries a = Services::Block::Renamed(FilePath, Held(), oldAbs, newAbs);
+            if (a.Changed) { Apply(a); return true; }
+            return ResolveFiles();
+        }
         for (const ProjectFolderPtr& f : Folders)
             for (size_t i = 0; i < f->Files.size(); i++)
                 if (PathUtil::SamePath(ToAbsolute(f->Files[i]), oldAbs))
                 {
+                    for (std::string& e : f->Entries) if (e == f->Files[i]) e = ToRelative(newAbs);
                     f->Files[i] = ToRelative(newAbs);
                     IsDirty = true;
                     return true;
@@ -301,6 +392,7 @@ namespace GRIDEm { namespace Model {
         p->Targets.push_back(Target::C6747);
         ProjectFolderPtr f = std::make_shared<ProjectFolder>("Sources");
         f->Files = j->GetStringList("sourceFiles");
+        f->Entries = f->Files;
         p->Folders.push_back(f);
         JsonPtr cfgs = j->Get("configurations");
         bool listed = cfgs && cfgs->IsArray() && cfgs->Count() > 0;
@@ -405,11 +497,14 @@ namespace GRIDEm { namespace Model {
                     for (const std::string& file : files->ToStringList())
                     {
                         std::string rel = PathUtil::Normalize(file);
-                        if (!rel.empty()) f->Files.push_back(rel);
+                        if (!rel.empty()) f->Entries.push_back(rel);
                     }
                 p->Folders.push_back(f);
             }
         if (p->Folders.empty()) p->Folders.push_back(std::make_shared<ProjectFolder>("Sources"));
+        // what the entries give - the files - before anything below asks about them (3.4)
+        p->Exclude = j->GetStringList("exclude");
+        p->ResolveFiles();
         p->Lang = j->Has("language") ? LanguageInfo::Parse(j->GetString("language", "C90")) : LanguageOfFiles(p->Folders);
         p->Template = j->GetString("template", "Program");
         p->Includes = j->GetStringList("include");
@@ -487,13 +582,14 @@ namespace GRIDEm { namespace Model {
             if (FolderToolchains.Find(g->Name, word) && !StringUtil::EqualsIgnoreCase(word, "auto"))
             {
                 JsonPtr named = JsonValue::MakeObject();
-                named->SetList("files", g->Files);
+                named->SetList("files", g->Entries);
                 named->SetString("toolchain", word);
                 groups->SetValue(g->Name, named);
             }
-            else groups->SetList(g->Name, g->Files);
+            else groups->SetList(g->Name, g->Entries);
         }
         f->SetValue("groups", groups);
+        f->SetList("exclude", Exclude);
         f->SetList("include", Includes);
         f->SetList("libraries", Libraries);
         f->SetBool("emulateOnly", EmulateOnly);
@@ -534,7 +630,7 @@ namespace GRIDEm { namespace Model {
         JsonPtr was = rideRead ? rideRead : JsonValue::MakeObject();
         if (SameJson(now, was)) { IsDirty = false; return; }
         JsonPtr out = raw ? raw->Clone() : JsonValue::MakeObject();
-        const char* const keys[] = { "name", "toolchain", "arch", "groups", "include", "libraries", "emulateOnly", "options",
+        const char* const keys[] = { "name", "toolchain", "arch", "groups", "exclude", "include", "libraries", "emulateOnly", "options",
                                      "language", "template", "targets", "configurations", "excludeFromBuild", "dependsOn" };
         for (const char* k : keys)
         {
@@ -542,7 +638,8 @@ namespace GRIDEm { namespace Model {
             JsonPtr v = now->Get(key);
             if (!v || SameJson(v, was->Get(key))) continue;
             bool says = true;
-            if (key == "include" || key == "libraries" || key == "excludeFromBuild" || key == "dependsOn") says = !v->ToStringList().empty();
+            if (key == "include" || key == "libraries" || key == "excludeFromBuild" || key == "dependsOn" || key == "exclude")
+                says = !v->ToStringList().empty();
             else if (key == "emulateOnly") says = v->AsBool();
             else if (key == "options") says = !Options->Empty();
             else if (key == "language") says = Lang != LanguageOfFiles(Folders) || out->Has("language");
@@ -571,6 +668,18 @@ namespace GRIDEm { namespace Model {
 
     GrideProjectPtr GrideProject::Load(const std::string& path)
     {
+        // a CCS 3.x project (.pjt) is read by the block as the .pro it means, and is opened read-only
+        if (PathUtil::HasExtension(path, ".pjt"))
+        {
+            std::string text, problem;
+            std::vector<std::string> notes;
+            if (!Services::Block::ProjectText(Paths::FullPath(path), text, notes, problem)) throw std::runtime_error(problem);
+            GrideProjectPtr p = FromRide(path, JsonParser::Parse(text));
+            p->Kind = "ccs3";
+            p->IsReadOnly = true;
+            p->RideReportLines = notes;
+            return p;
+        }
         JsonPtr j = JsonParser::ParseFile(path);
         if (IsGrey(j)) return FromGrey(path, j);
         if (IsRideForm(j)) return FromRide(path, j);
@@ -588,9 +697,11 @@ namespace GRIDEm { namespace Model {
             for (const std::string& name : folders->KeyNames())
             {
                 ProjectFolderPtr f = std::make_shared<ProjectFolder>(name);
-                f->Files = folders->GetStringList(name);
+                f->Entries = folders->GetStringList(name);
                 p->Folders.push_back(f);
             }
+        p->Exclude = j->GetStringList("exclude");
+        p->ResolveFiles();
 
         JsonPtr cfgs = j->GetObject("configurations");
         if (cfgs)
@@ -634,13 +745,14 @@ namespace GRIDEm { namespace Model {
             if (FolderToolchains.Find(f->Name, w) && !StringUtil::IsNullOrWhiteSpace(w))
             {
                 JsonPtr g = JsonValue::MakeObject();
-                g->SetList("files", f->Files);
+                g->SetList("files", f->Entries);
                 g->SetString("toolchain", w);
                 groups->SetValue(f->Name, g);
             }
-            else groups->SetList(f->Name, f->Files);
+            else groups->SetList(f->Name, f->Entries);
         }
         j->SetValue("groups", groups);
+        if (!Exclude.empty()) j->SetList("exclude", Exclude); else j->Remove("exclude");
         if (!Includes.empty()) j->SetList("include", Includes); else j->Remove("include");
         if (!Libraries.empty()) j->SetList("libraries", Libraries); else j->Remove("libraries");
         if (EmulateOnly) j->SetBool("emulateOnly", true); else j->Remove("emulateOnly");
@@ -721,6 +833,13 @@ namespace GRIDEm { namespace Model {
     {
         if (IsReadOnly) return;
         if (BeforeWrite && !BeforeWrite(FilePath)) return;
+        // A list of names is written as patterns when the names are every file of their kind in their folder:
+        // nothing is lost by it at that moment, and the list no longer goes stale (3.4). Output says so.
+        if (!IsImported() && !FilePath.empty() && Paths::IsDirectory(ProjectDir()))
+        {
+            Services::BlockEntries a = Services::Block::AsPatterns(FilePath, Held());
+            if (a.Changed) Apply(a);
+        }
         if (IsRide()) { SaveRide(); return; }
         // the older form, saved in the one format: from here on it is that format's project
         JsonPtr j = ToJson();
@@ -734,11 +853,10 @@ namespace GRIDEm { namespace Model {
     GrideProjectPtr GrideProject::CreateNew(const std::string& parentDir, const std::string& name, Language lang,
                                             const std::string& templ, const std::vector<Target>& targets)
     {
+        // the project's folder alone: its groups and sub-folders are the layout New Project asked for, which
+        // ProjectTemplates::Populate makes (src/ and inc/, or every file beside the .pro)
         std::string dir = Paths::Combine(parentDir, name);
         PathUtil::EnsureDirectory(dir);
-        PathUtil::EnsureDirectory(Paths::Combine(dir, "src"));
-        PathUtil::EnsureDirectory(Paths::Combine(dir, "inc"));
-        PathUtil::EnsureDirectory(Paths::Combine(dir, "lib"));
 
         GrideProjectPtr p = std::make_shared<GrideProject>();
         p->FilePath = Paths::Combine(dir, name + ".pro");
@@ -746,9 +864,6 @@ namespace GRIDEm { namespace Model {
         p->Lang = lang;
         p->Template = templ;
         p->Targets = targets;
-        p->Folders.push_back(std::make_shared<ProjectFolder>("src"));
-        p->Folders.push_back(std::make_shared<ProjectFolder>("inc"));
-        p->Folders.push_back(std::make_shared<ProjectFolder>("lib"));
         for (Target t : targets)
         {
             p->Configurations.push_back(std::make_shared<BuildConfiguration>("Debug", t));

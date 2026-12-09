@@ -65,7 +65,7 @@ namespace GRIDEm { namespace Settings {
     EnvironmentSettings::EnvironmentSettings()
         : Theme("Dark"), FontName("Menlo"), FontSize(12.0f), TabSize(4), InsertSpaces(false), LineNumbers(true),
           ShowWhitespace(false), ReopenLastWorkspace(true), SaveBeforeBuild(true), JumpToFirstError(true),
-          AskNativeTools(true), RunInIde(true), BuildJobs(0), CcsToolRoot("C:\\ti\\ccsv7\\tools\\compiler\\c6000_7.4.24"),
+          AskNativeTools(true), ShowCommandLines(false), TreatCAsCpp(false), StepIntoRuntime(false), RunInIde(true), BuildJobs(0), CcsToolRoot("C:\\ti\\ccsv7\\tools\\compiler\\c6000_7.4.24"),
           DefaultCompiler("auto"), CcsEnabled(true), C6747Debugger("auto"),
           WindowsDebugger("auto"), WindowsRuntime("auto")
     {
@@ -117,6 +117,9 @@ namespace GRIDEm { namespace Settings {
         o->SetBool("saveBeforeBuild", SaveBeforeBuild);
         o->SetBool("jumpToFirstError", JumpToFirstError);
         o->SetBool("askNativeTools", AskNativeTools);
+        o->SetBool("showCommandLines", ShowCommandLines);
+        o->SetBool("treatCAsCpp", TreatCAsCpp);
+        o->SetBool("stepIntoRuntime", StepIntoRuntime);
         o->SetBool("runInIde", RunInIde);
         o->SetNumber("buildJobs", BuildJobs);
         o->SetString("defaultProjectLocation", DefaultProjectLocation);
@@ -156,6 +159,9 @@ namespace GRIDEm { namespace Settings {
         SaveBeforeBuild = o->GetBool("saveBeforeBuild", SaveBeforeBuild);
         JumpToFirstError = o->GetBool("jumpToFirstError", JumpToFirstError);
         AskNativeTools = o->GetBool("askNativeTools", AskNativeTools);
+        ShowCommandLines = o->GetBool("showCommandLines", ShowCommandLines);
+        TreatCAsCpp = o->GetBool("treatCAsCpp", TreatCAsCpp);
+        StepIntoRuntime = o->GetBool("stepIntoRuntime", StepIntoRuntime);
         RunInIde = o->GetBool("runInIde", RunInIde);
         BuildJobs = std::max(0, o->GetInt("buildJobs", BuildJobs));
         DefaultProjectLocation = o->GetString("defaultProjectLocation", DefaultProjectLocation);
@@ -483,6 +489,8 @@ namespace GRIDEm { namespace Settings {
     Language GrideSettings::DetectLanguage(const std::string& path, Language projectLang) const
     {
         std::string ext = Paths::Extension(PathUtil::Normalize(path));
+        // with "Treat .c as .cpp", a C++ project's .c file is C++: cpp11 compiles it, and the editor reads it so
+        if (projectLang == Language::Cpp11 && Env->TreatCAsCpp && StringUtil::EqualsIgnoreCase(ext, ".c")) return Language::Cpp11;
         if (StringUtil::EqualsIgnoreCase(ext, ".h"))
             return (projectLang == Language::Cpp11 || projectLang == Language::Shalimar) ? projectLang : Language::C90;
         for (const LanguageSettingsPtr& s : Languages)

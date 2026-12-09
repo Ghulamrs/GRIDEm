@@ -23,11 +23,13 @@ namespace GRIDEm { namespace Model {
         std::string folder = TargetInfo::FolderName(TargetKind);
         OutDir = "out/" + Config + "/" + folder;
         ObjDir = "obj/" + Config + "/" + folder;
+        // Nothing is invented for a project (GRIDEd, 2026-11-13, the census's finding C4): every configuration
+        // began with the define DEBUG or NDEBUG and the include folder "inc", whether or not the project had one,
+        // so that one define reached a compiler twice. A define is the Compiler Options'; an include folder is
+        // what the project names. A .pro that stores the old defaults keeps them.
         Defines.clear();
-        if (IsDebug()) { Defines.push_back("DEBUG"); Optimise = "O0"; }
-        else           { Defines.push_back("NDEBUG"); Optimise = "O2"; }
+        Optimise = IsDebug() ? "O0" : "O2";
         IncludeDirs.clear();
-        IncludeDirs.push_back("inc");
         LibDirs.clear();
         Libs.clear();
         if (TargetKind == Target::C6747)
