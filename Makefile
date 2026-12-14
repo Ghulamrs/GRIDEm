@@ -51,6 +51,7 @@ PLATFORM_MM  := $(wildcard Sources/Platform/*.mm)
 UI_MM        := $(wildcard Sources/UI/*.mm) $(wildcard Sources/UI/*/*.mm)
 APP_OBJ      := $(patsubst Sources/%.mm,$(BUILD)/obj/%.o,$(PLATFORM_MM) $(UI_MM))
 
+BUNDLE_ID    := com.akhtar.GRIDEm
 TOOLS        := $(BUILD)/GRIDEm-build $(BUILD)/GRIDEm-toolcheck $(BUILD)/GRIDEm-plan
 
 ifeq ($(UNAME),Darwin)
@@ -112,7 +113,8 @@ $(APP)/Contents/MacOS/GRIDEm: $(APP_OBJ) $(BUILD)/libGRIDEm.a Resources/Info.pli
                               $(wildcard $(TOOLCHAIN_BIN)/*.exe)
 	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	$(CXX) $(LDMIN) $(APP_OBJ) $(BUILD)/libGRIDEm.a $(FRAMEWORKS) -o $@
-	cp Resources/Info.plist $(APP)/Contents/Info.plist
+	# what Xcode fills in from the target's build settings (make-xcodeproj.py), the Makefile fills in here
+	sed 's/$$(PRODUCT_BUNDLE_IDENTIFIER)/$(BUNDLE_ID)/g' Resources/Info.plist > $(APP)/Contents/Info.plist
 	cp Resources/toolchain.json $(APP)/Contents/Resources/toolchain.json
 	@if [ -d Resources/share ]; then cp -R Resources/share $(APP)/Contents/Resources/; fi
 	@if [ -d Resources/docs ]; then cp -R Resources/docs $(APP)/Contents/Resources/; fi
