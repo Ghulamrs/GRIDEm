@@ -100,6 +100,15 @@ stage() {
 
 # the C headers c90 and cpp11 share (include/c, with sys/) and the Windows and POSIX ones (include/win):
 # one copy under $SRC, which the compilers' Makefiles bake in as their last resort
+# RTS6x's sources, which vm6747 and shalimar read as well as its own build: staged once per run, from
+# empty - a copy left by an earlier run is from an older toolchain/, lacking what was added since and
+# keeping what moved (ar6x refuses two close.obj). Its objects are built outside the tree (OBJDIR).
+RTS6X_STAGED=
+stage_rts6x_once() {
+  [ -n "$RTS6X_STAGED" ] && return 0
+  rm -rf "${SRC:?}/$(tree_of rts6x)"; stage rts6x; RTS6X_STAGED=1
+}
+
 stage_include() {
   mkdir -p "$SRC/include"
   (cd "$TC_SRC/include" && tar cf - .) | (cd "$SRC/include" && tar xf -)
@@ -110,7 +119,7 @@ build_simple() {   # word  -> $BIN/<exe>
   say "$w"
   # vm6747's Runtime.cpp includes RTS6x's shortest-double file by its place in the tree
   # (../../RTS6x/src/stdio), so RTS6x's sources are staged before the emulator is built
-  [ "$w" = vm6747 ] && [ ! -d "$SRC/TI/RTS6x/src" ] && stage rts6x
+  [ "$w" = vm6747 ] && stage_rts6x_once
   stage "$w"
   make -C "$SRC/$t" -j"$JOBS" BINDIR="$BIN" all
 }
@@ -147,7 +156,7 @@ build_shalimar() {
   say "shalimar (compiler, host runtimes, C6747 runtime assembly)"
   # Compiler-Si's Makefile now compiles RTS6x's shortest-double file where it stands
   # (../../TI/RTS6x/src/stdio), as vm6747's does, so RTS6x's sources are staged first
-  [ ! -d "$SRC/TI/RTS6x/src" ] && stage rts6x
+  stage_rts6x_once
   stage shalimar
   # The runtime's shortest-double printer moved to RTS6x (docs/Runtime_Design.md 14.4): GRIDE1's copy
   # has no runtime/Shortest.cpp, and shc.vcxproj compiles RTS6x's file into the runtime in its place
@@ -185,7 +194,7 @@ build_shalimar() {
 build_rts6x() {
   local t; t="$(tree_of rts6x)"
   say "rts6x (rts6x, printf6x and the C6747 Shalimar runtime libraries)"
-  stage rts6x
+  stage_rts6x_once
   [ -x "$BIN/cpp11.exe" ] && [ -x "$BIN/asm6x.exe" ] || die "rts6x needs cpp11 and asm6x first"
   local rdir="$LIB/tms6747"
   mkdir -p "$rdir"

@@ -79,7 +79,9 @@ for layer in LIB_LAYERS:
     lib_headers += files_in('Sources/' + layer, ['.h'])
 lib_sources += files_in('Sources/Platform', ['.mm'])
 # the block, common/compile (GRIDEd's compile.dll): its portable sources, host.cpp being Windows' machine
-BLOCK = '../common/compile'
+# - beside GRIDEm inside GRIDE1, or in the GRIDE1 beside a standalone GRIDEm, as the Makefile's BLOCK_DIR
+BLOCK = next((b for b in ('../common/compile', '../GRIDE1/common/compile') if os.path.isdir(os.path.join(ROOT, b))),
+             '../common/compile')
 block_sources = [p for p in files_in(BLOCK + '/src', ['.cpp']) if not p.endswith('/host.cpp')]
 lib_sources += block_sources
 lib_headers += files_in(BLOCK + '/src', ['.h']) + files_in(BLOCK, ['.h'])
@@ -208,7 +210,7 @@ COMMON = {
     'GCC_TREAT_WARNINGS_AS_ERRORS': 'YES',
     'OTHER_CPLUSPLUSFLAGS': ['$(OTHER_CFLAGS)', '-pedantic'],
     'WARNING_CFLAGS': ['-Wall', '-Wextra'],
-    'HEADER_SEARCH_PATHS': ['$(SRCROOT)/Sources', '$(SRCROOT)/../common/compile'],
+    'HEADER_SEARCH_PATHS': ['$(SRCROOT)/Sources', '$(SRCROOT)/' + BLOCK],
     'GCC_PREPROCESSOR_DEFINITIONS': ['GRIDE_COMPILE_STATIC', '$(inherited)'],
     'MACOSX_DEPLOYMENT_TARGET': '13.0',
     'SDKROOT': 'macosx',
