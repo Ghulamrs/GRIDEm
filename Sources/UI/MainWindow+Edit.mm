@@ -482,7 +482,7 @@ static bool BuildRegex(const std::string& pattern, bool matchCase, bool wholeWor
                 "* GRIDE native on macOS: AppKit, the Mac's menus, toolbar, Settings window and Dark Mode\n"
                 "* Visual Studio's keys, or White's key set (Settings > Keyboard)\n"
                 "* Workspaces (.grws) of GRIDE projects (.pro), CCS 7.4 / 5.5 projects and Visual Studio solutions\n"
-                "* GRIDE's toolchain inside GRIDEm.app, as toolchain.json defines it: c90, cpp11 2.0, shalimar, c2s,\n"
+                "* GRIDE's toolchain inside GRIDEm.app, as toolchain.json defines it: c90, cpp11 2.2, shalimar, c2s,\n"
                 "  asm6x, lnk6x, sim6747, vm6747, with RTS6x and the Shalimar runtimes\n"
                 "* Debugging: lldb on macOS, sim6747 and vm6747 on the C6747, a Shalimar program's own session;\n"
                 "  F10 / F11 build and stop at main, and the program being debugged reads the Output pane's input line\n"
