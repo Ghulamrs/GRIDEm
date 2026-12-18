@@ -143,6 +143,7 @@
 {
     NSFont* f = [self codeFont];
     self.font = f;
+    [self.highlighter setTextFont:f];
     // tab stops every tabSize spaces
     NSMutableParagraphStyle* ps = [[NSMutableParagraphStyle alloc] init];
     CGFloat space = [@" " sizeWithAttributes:@{ NSFontAttributeName : f }].width;
@@ -164,6 +165,19 @@
     }
     [self.gutter updateWidth];
     [self.highlighter highlightVisible];
+}
+
+// typing takes the regular face: after a keyword AppKit would hand on its bold one (Highlighter's keyword bold)
+- (void)setTypingAttributes:(NSDictionary<NSAttributedStringKey, id>*)attributes
+{
+    NSFont* f = self.highlighter.textFont;
+    if (f != nil && attributes[NSFontAttributeName] != nil && ![attributes[NSFontAttributeName] isEqual:f])
+    {
+        NSMutableDictionary* typing = [attributes mutableCopy];
+        typing[NSFontAttributeName] = f;
+        attributes = typing;
+    }
+    [super setTypingAttributes:attributes];
 }
 
 - (void)setShowWhitespace:(BOOL)on
@@ -211,7 +225,7 @@
     GRSourceDocument* d = self.document;
     GRIDEm::Settings::GrideSettingsPtr s = [GRSourceDocument settings];
     if (d == nil || !s) { [self.highlighter setLanguage:nullptr]; return; }
-    [self.highlighter setLanguage:s->LanguageOf(d.language)];
+    [self.highlighter setLanguage:s->LanguageOf(d.language) path:d.path];
 }
 
 - (void)zoomBy:(CGFloat)delta

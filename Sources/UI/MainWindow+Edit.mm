@@ -24,6 +24,9 @@
 #include "../Core/TextFile.h"
 #include "../Platform/Environment.h"
 #include "../Platform/Paths.h"
+#include <map>
+#include <set>
+#include <cstring>
 #import "Editor/Gutter.h"
 #import "Editor/Highlighter.h"
 #import "Panes/BreakpointsNavigator.h"
@@ -278,7 +281,195 @@ static bool BuildRegex(const std::string& pattern, bool matchCase, bool wholeWor
     }];
 }
 
-// the word at the caret, found where it is defined in the workspace's sources: a function, a type, a macro
+// an assembly file, whose names are C's with the convention's leading underscore (GRAsmCName)
+static bool GRIsAssembly(NSString* path)
+{
+    NSString* ext = path.pathExtension.lowercaseString;
+    return [ext isEqualToString:@"s"] || [ext isEqualToString:@"asm"] || [ext isEqualToString:@"sa"];
+}
+
+// An assembly file read once for what its labels mean: its `.asg` aliases (`_name` -> `name`), the names it exports
+// (`.global`, `.globl`, `.def`, `PUBLIC`) and whether MASM's procs are its own (`OPTION PROC:PRIVATE`).
+struct GRAsmFile { std::map<std::string, std::string> asg; std::set<std::string> exported; bool procPrivate = false; };
+
+static std::string GRUpper(std::string s) { for (char& c : s) c = (char)toupper((unsigned char)c); return s; }
+
+// a line of assembly with its comments blanked and its columns kept (common/SymbolScan.h's asmCode): `;`, `//` and
+// `/* */` anywhere (`inBlock` carried from line to line), `*` in the first column, `#` first on the line or alone between
+// blanks (` # note`; `#1` is an immediate); a string in double quotes stepped over
+static std::string GRAsmCode(const std::string& line, bool& inBlock)
+{
+    std::string code = line;
+    if (!inBlock && !line.empty() && line[0] == '*') return std::string(line.size(), ' ');
+    bool lead = !inBlock;
+    size_t i = 0;
+    while (i < line.size())
+    {
+        if (inBlock)
+        {
+            size_t e = line.find("*/", i);
+            size_t stop = e == std::string::npos ? line.size() : e + 2;
+            for (size_t k = i; k < stop; k++) code[k] = ' ';
+            if (e != std::string::npos) inBlock = false;
+            i = stop;
+            continue;
+        }
+        char c = line[i];
+        if (c == '"')
+        {
+            size_t j = i + 1;
+            while (j < line.size() && line[j] != '"') { if (line[j] == '\\') j++; j++; }
+            i = j < line.size() ? j + 1 : line.size();
+            lead = false;
+            continue;
+        }
+        if (c == '/' && i + 1 < line.size() && line[i + 1] == '*') { inBlock = true; lead = false; continue; }
+        bool blankAfter = i + 1 == line.size() || line[i + 1] == ' ' || line[i + 1] == '\t';
+        bool hash = c == '#' && (lead || ((line[i - 1] == ' ' || line[i - 1] == '\t') && blankAfter));
+        if (c == ';' || hash || (c == '/' && i + 1 < line.size() && line[i + 1] == '/'))
+        {
+            for (size_t k = i; k < line.size(); k++) code[k] = ' ';
+            break;
+        }
+        if (c != ' ' && c != '\t') lead = false;
+        i++;
+    }
+    return code;
+}
+
+// one line's words (GRAsmCode's, its comments blanked) with their columns, its strings left out, as asmWords reads it;
+// bracketed: a word in `[ ]`, a TI predicate or an address
+struct GRAsmWord { std::string text; size_t column; bool bracketed; };
+static void GRAsmWords(const std::string& line, std::vector<GRAsmWord>& words, std::vector<std::string>& strings)
+{
+    words.clear();
+    strings.clear();
+    auto start = [](char c) { return isalpha((unsigned char)c) || c == '_' || c == '$'; };
+    auto inside = [](char c) { return isalnum((unsigned char)c) || c == '_' || c == '$' || c == '.'; };
+    int depth = 0;
+    for (size_t i = 0; i < line.size(); )
+    {
+        char c = line[i];
+        if (c == ';') break;
+        if (c == '[') depth++;
+        if (c == ']' && depth > 0) depth--;
+        if (c == '"' || c == '\'')
+        {
+            size_t j = line.find(c, i + 1);
+            if (j == std::string::npos) j = line.size();
+            strings.push_back(line.substr(i + 1, j - i - 1));
+            i = j + 1;
+            continue;
+        }
+        if (start(c) || (c == '.' && i + 1 < line.size() && start(line[i + 1])))
+        {
+            size_t j = i + 1;
+            while (j < line.size() && inside(line[j])) j++;
+            words.push_back({ line.substr(i, j - i), i, depth > 0 });
+            i = j;
+            continue;
+        }
+        if (isdigit((unsigned char)c)) { while (i < line.size() && isalnum((unsigned char)line[i])) i++; continue; }
+        i++;
+    }
+}
+
+// a whole name, as a quoted `.asg` string may give one (`.asg "*+B15(4)", temp` names no C name)
+static bool GRWholeName(const std::string& s)
+{
+    if (s.empty() || !(isalpha((unsigned char)s[0]) || s[0] == '_' || s[0] == '$')) return false;
+    for (char c : s) if (!(isalnum((unsigned char)c) || c == '_' || c == '$')) return false;
+    return true;
+}
+
+static GRAsmFile GRReadAsmFile(const std::vector<std::string>& lines)
+{
+    GRAsmFile a;
+    std::vector<GRAsmWord> w;
+    std::vector<std::string> strs;
+    bool inBlock = false;
+    for (const std::string& l : lines)
+    {
+        GRAsmWords(GRAsmCode(l, inBlock), w, strs);
+        for (size_t k = 0; k < w.size(); k++)
+        {
+            std::string u = GRUpper(w[k].text);
+            if (u == ".ASG")
+            {
+                if (k + 2 < w.size()) a.asg[w[k + 2].text] = w[k + 1].text;
+                else if (k + 1 < w.size() && !strs.empty() && GRWholeName(strs[0])) a.asg[w[k + 1].text] = strs[0];
+                break;
+            }
+            if (u == ".GLOBAL" || u == ".GLOBL" || u == ".DEF" || u == "PUBLIC")
+            {
+                for (size_t n = k + 1; n < w.size(); n++) a.exported.insert(w[n].text);
+                break;
+            }
+            if (u == "OPTION" && k + 2 < w.size() && GRUpper(w[k + 1].text) == "PROC" && GRUpper(w[k + 2].text) == "PRIVATE")
+            {
+                a.procPrivate = true;
+                break;
+            }
+        }
+    }
+    return a;
+}
+
+// **The C name an assembly name stands for** (the user, 2026-12-18), as common/SymbolScan.h's cNameOf reads it:
+// the file's `.asg name, _name` first, then one leading `_` taken off; a C++ mangled `_Z...` keeps it.
+static std::string GRAsmCName(const std::string& name, const GRAsmFile& file)
+{
+    auto a = file.asg.find(name);
+    if (a != file.asg.end()) return a->second;
+    if (name.size() > 1 && name[0] == '_' &&
+        !(name.size() > 2 && name[1] == 'Z' && (isdigit((unsigned char)name[2]) || isupper((unsigned char)name[2]))))
+        return name.substr(1);
+    return name;
+}
+
+// the name a line of assembly (GRAsmCode's) defines, "" for none: a label followed by `:` or in the first column (TI's
+// need no colon) by GRAsmColumnLabel's rule, MASM's `name PROC` or `name DD`, `.bss name, size`, `COMM x:DWORD`; not
+// `NAME .set`, `NAME = 1`, a word in `[ ]` or a name with a `$`. proc: a PROC; common: `.comm`/`COMM`, which exports
+static std::string GRAsmDefined(const std::string& line, const std::vector<GRAsmWord>& w, bool& proc, bool& common)
+{
+    proc = false;
+    common = false;
+    if (w.empty()) return "";
+    std::string u0 = GRUpper(w[0].text), u1 = w.size() > 1 ? GRUpper(w[1].text) : "";
+    if ((u0 == ".BSS" || u0 == ".LCOMM" || u0 == ".COMM" || u0 == "COMM" || u0 == "COMMON") && w.size() > 1)
+    {
+        common = u0 != ".BSS" && u0 != ".LCOMM";
+        return w[1].text;
+    }
+    size_t after = w[0].column + w[0].text.size();
+    while (after < line.size() && (line[after] == ' ' || line[after] == '\t')) after++;
+    bool colon = after < line.size() && line[after] == ':';
+    // a column-0 word with no `:` is a label unless a mnemonic with its operands after it (common/SymbolScan.h's
+    // asmColumnLabel): `NOP`, `ret`, `push rbp` are none; `add` alone, or `add MVK ...` (label, then mnemonic), is one
+    static const std::set<std::string> mnemonic = { "RET", "NOP", "IDLE", "PUSH", "POP", "CALL", "JMP", "MOV", "B", "BNOP",
+        "CALLP", "ADD", "SUB", "LDW", "STW", "MVK", "MVKL", "MVKH", "END" };
+    bool columnLabel = true;
+    if (mnemonic.count(u0))
+    {
+        bool unit = u1.size() >= 3 && u1[0] == '.' && strchr("SLDM", u1[1]) != nullptr && (u1[2] == '1' || u1[2] == '2');
+        if (after == line.size()) columnLabel = u0 != "RET" && u0 != "NOP" && u0 != "IDLE";
+        else columnLabel = mnemonic.count(u1) || (!u1.empty() && u1[0] == '.' && !unit);
+    }
+    if (w[0].bracketed || w[0].text[0] == '.' || w[0].text.find('$') != std::string::npos ||
+        (!colon && (w[0].column != 0 || !columnLabel)) || (after < line.size() && line[after] == '=')) return "";
+    static const std::set<std::string> noLabel = { "PUBLIC", "EXTERN", "EXTRN", "EXTERNDEF", "END", "INCLUDE", "INCLUDELIB",
+        "OPTION", "TITLE", "SUBTITLE", "ALIGN", "IF", "IFDEF", "IFNDEF", "ELSE", "ELSEIF", "ENDIF", "ASSUME", "COMMENT",
+        "EVEN", "ORG", "PAGE", "COMM", "COMMON" };
+    static const std::set<std::string> notDefining = { "SEGMENT", "ENDS", "ENDP", "EQU", "MACRO", "ENDM", "TEXTEQU",
+        "STRUCT", "STRUC", "RECORD", "TYPEDEF", "PROTO", ".SET", ".EQU", ".EQUIV", ".ASG" };
+    if (noLabel.count(u0) || notDefining.count(u1)) return "";
+    proc = u1 == "PROC";
+    return w[0].text;
+}
+
+// the word at the caret, found where it is defined in the workspace's sources: a function, a type, a macro, or an assembly
+// label under its C name (`_main:` is C's `main`), another file's only where that file exports it; a match by the C name
+// wins over one by the name as written, as the Windows editors' lookupName prefers it.
 - (void)editJumpToDefinition
 {
     GRCodeView* v = self.editorArea.activeCodeView;
@@ -291,28 +482,99 @@ static bool BuildRegex(const std::string& pattern, bool matchCase, bool wholeWor
     while (b > 0 && [ident characterIsMember:[s characterAtIndex:b - 1]]) b--;
     while (e < s.length && [ident characterIsMember:[s characterAtIndex:e]]) e++;
     if (e <= b) { [self setStatus:@"Put the caret on a name to jump to its definition"]; return; }
-    std::string word = GRStd([s substringWithRange:NSMakeRange(b, e - b)]);
-    std::regex fn("^[A-Za-z_][\\w\\s\\*&:<>,]*\\b" + word + "\\s*\\([^;]*$");
-    std::regex macro("^\\s*#\\s*define\\s+" + word + "\\b");
-    std::regex type("\\b(struct|class|union|enum|typedef)\\b[^;(]*\\b" + word + "\\b");
-    NSMutableArray<NSString*>* files = [[self filesInScope:GRFindWorkspace] mutableCopy];
+    std::string raw = GRStd([s substringWithRange:NSMakeRange(b, e - b)]);
+    std::string word = raw;
     GRSourceDocument* d = self.editorArea.activeDocument;
-    if (d.path != nil && ![files containsObject:d.path]) [files insertObject:d.path atIndex:0];
-    for (NSString* f in files)
+    const bool fromAssembly = d.path != nil && GRIsAssembly(d.path);
+    if (fromAssembly) word = GRAsmCName(raw, GRReadAsmFile(Core::StringUtil::SplitLines(GRStd(s))));
+    // every character a pattern gives a meaning taken literally, so a name the file's .asg gave is only a name
+    auto quote = [](const std::string& n) {
+        std::string q;
+        for (char c : n) { if (strchr("\\^$.|?*+()[]{}", c) != nullptr) q += '\\'; q += c; }
+        return q;
+    };
+    // in C and C++ the C name first, then the name as written where the two differ (a C name that is `_c_int00` itself)
+    std::regex fn[2], macro[2], type[2];
+    const int tiers = word == raw ? 1 : 2;
+    try
     {
-        std::string text, error;
-        Core::FileEncoding enc;
-        GRSourceDocument* open = [self.editorArea documentForPath:f];
-        if (open != nil) text = GRStd(open.text);
-        else if (!Core::TextFile::Read(GRStd(f), text, enc, error)) continue;
-        std::vector<std::string> lines = Core::StringUtil::SplitLines(text);
-        for (size_t i = 0; i < lines.size(); i++)
-            if (std::regex_search(lines[i], macro) || std::regex_search(lines[i], fn) || std::regex_search(lines[i], type))
-            {
-                [self openDocument:f line:(NSInteger)i + 1];
-                return;
-            }
+        for (int t = 0; t < tiers; t++)
+        {
+            std::string w = quote(t == 0 ? word : raw);
+            fn[t] = std::regex("^[A-Za-z_][\\w\\s\\*&:<>,]*\\b" + w + "\\s*\\([^;]*$");
+            macro[t] = std::regex("^\\s*#\\s*define\\s+" + w + "\\b");
+            type[t] = std::regex("\\b(struct|class|union|enum|typedef)\\b[^;(]*\\b" + w + "\\b");
+        }
     }
+    catch (const std::regex_error&)
+    {
+        [self setStatus:[NSString stringWithFormat:@"Cannot search for %@: not a name", GRNS(word)]];
+        return;
+    }
+    NSMutableArray<NSString*>* files = [[self filesInScope:GRFindWorkspace] mutableCopy];
+    // from assembly its own file first, so its own `loop:` wins over another file's `loop` (as on Windows)
+    if (d.path != nil && (fromAssembly || ![files containsObject:d.path]))
+    {
+        [files removeObject:d.path];
+        [files insertObject:d.path atIndex:0];
+    }
+    std::vector<GRAsmWord> words;
+    std::vector<std::string> strs;
+    NSString* secondFile = nil;          // the first match by the name as written, taken where none by the C name is
+    size_t secondLine = 0;
+    try
+    {
+        for (NSString* f in files)
+        {
+            std::string text, error;
+            Core::FileEncoding enc;
+            GRSourceDocument* open = [self.editorArea documentForPath:f];
+            if (open != nil) text = GRStd(open.text);
+            else if (!Core::TextFile::Read(GRStd(f), text, enc, error)) continue;
+            std::vector<std::string> lines = Core::StringUtil::SplitLines(text);
+            const bool assembly = GRIsAssembly(f);
+            GRAsmFile asmFile;
+            if (assembly) asmFile = GRReadAsmFile(lines);
+            const bool ownFile = d.path != nil && [f isEqualToString:d.path];
+            bool inBlock = false;
+            for (size_t i = 0; i < lines.size(); i++)
+            {
+                int tier = 0;                    // 1: by the C name, 2: by the name as written
+                if (!assembly)
+                {
+                    for (int t = 0; t < tiers && tier == 0; t++)
+                        if (std::regex_search(lines[i], macro[t]) || std::regex_search(lines[i], fn[t]) ||
+                            std::regex_search(lines[i], type[t])) tier = t + 1;
+                }
+                else
+                {
+                    std::string code = GRAsmCode(lines[i], inBlock);
+                    GRAsmWords(code, words, strs);
+                    bool proc, common;
+                    std::string name = GRAsmDefined(code, words, proc, common);
+                    if (name.empty()) continue;
+                    std::string c = GRAsmCName(name, asmFile);
+                    if (c == word) tier = 1;
+                    else if (name == raw || name == word) tier = 2;
+                    else continue;
+                    if (!(ownFile || common || asmFile.exported.count(name) || asmFile.exported.count(c) ||
+                          (proc && !asmFile.procPrivate))) tier = 0;
+                }
+                if (tier == 1)
+                {
+                    [self openDocument:f line:(NSInteger)i + 1];
+                    return;
+                }
+                if (tier == 2 && secondFile == nil) { secondFile = f; secondLine = i; }
+            }
+        }
+    }
+    catch (const std::regex_error&)
+    {
+        [self setStatus:[NSString stringWithFormat:@"Cannot search for %@: the search failed", GRNS(word)]];
+        return;
+    }
+    if (secondFile != nil) { [self openDocument:secondFile line:(NSInteger)secondLine + 1]; return; }
     [self setStatus:[NSString stringWithFormat:@"No definition of %@ found in the workspace", GRNS(word)]];
 }
 

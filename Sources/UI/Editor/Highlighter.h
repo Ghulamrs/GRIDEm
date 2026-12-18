@@ -26,8 +26,13 @@ struct GRToken
 // lang null: plain text, nothing coloured
 - (instancetype)initWithLanguage:(GRIDEm::Settings::LanguageSettingsPtr)lang;
 - (void)setLanguage:(GRIDEm::Settings::LanguageSettingsPtr)lang;
+// lang null and a file's path: its comments alone, by the markers its kind of file writes (GRCommentMarkersFor)
+- (void)setLanguage:(GRIDEm::Settings::LanguageSettingsPtr)lang path:(NSString*)path;
 @property (nonatomic, readonly) BOOL isPlain;
 @property (nonatomic, strong) GRTheme* theme;          // resolved colours (never "System")
+// the editor's font: keywords are drawn in its bold face where that face has the same advance (setTextFont)
+@property (nonatomic, readonly) NSFont* textFont;
+- (void)setTextFont:(NSFont*)font;
 
 // watches the view's text and scrolling and keeps the visible part coloured
 - (void)attachToTextView:(NSTextView*)view;

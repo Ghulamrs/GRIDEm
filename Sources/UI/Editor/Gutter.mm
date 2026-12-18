@@ -42,7 +42,9 @@ static const CGFloat kBookmarkArea = 5;    // the bookmark bar at the right edge
 
 - (NSFont*)numberFont
 {
-    NSFont* f = self.codeView.font;
+    // the editor's regular face: the view's own font is its first character's, which a keyword may have made bold
+    NSFont* f = self.codeView.highlighter.textFont;
+    if (f == nil) f = self.codeView.font;
     CGFloat size = f != nil ? MAX(8.0, f.pointSize - 1.0) : 11.0;
     return [NSFont monospacedDigitSystemFontOfSize:size weight:NSFontWeightRegular];
 }

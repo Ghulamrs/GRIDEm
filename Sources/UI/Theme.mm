@@ -44,8 +44,9 @@ static NSColor* Hex(NSString* h) { return [GRTheme colorFromHex:h]; }
     t.editorText = Hex(@"#D6D9DE"); t.lineNumber = Hex(@"#5F666F"); t.currentLine = Hex(@"#222A33");
     t.execLine = Hex(@"#4A4020"); t.breakpoint = Hex(@"#E06C5B"); t.bookmark = Hex(@"#4FB3BF");
     t.braceMatch = Hex(@"#3B4A5C");
+    // comments a faint grey, so the code stands out (the user, 2026-12-18)
     t.keyword = Hex(@"#6FA8DC"); t.typeName = Hex(@"#5FC1A8"); t.stringLit = Hex(@"#D9A066"); t.number = Hex(@"#B5CEA8");
-    t.comment = Hex(@"#8A9A86"); t.preprocessor = Hex(@"#C49BD8"); t.function = Hex(@"#E6DB8A");
+    t.comment = Hex(@"#666D76"); t.preprocessor = Hex(@"#C49BD8"); t.function = Hex(@"#E6DB8A");
     t.errorText = Hex(@"#F08A7E"); t.warningText = Hex(@"#E8C27A"); t.successText = Hex(@"#8FD5B4");
     return t;
 }
@@ -61,7 +62,7 @@ static NSColor* Hex(NSString* h) { return [GRTheme colorFromHex:h]; }
     t.execLine = Hex(@"#FFF2B3"); t.breakpoint = Hex(@"#C8392B"); t.bookmark = Hex(@"#1F7F8C");
     t.braceMatch = Hex(@"#D9E4F2");
     t.keyword = Hex(@"#0B57A4"); t.typeName = Hex(@"#127E6B"); t.stringLit = Hex(@"#A1490F"); t.number = Hex(@"#2F7D32");
-    t.comment = Hex(@"#5F7A5B"); t.preprocessor = Hex(@"#7A3E9D"); t.function = Hex(@"#6F5A00");
+    t.comment = Hex(@"#A0A6AD"); t.preprocessor = Hex(@"#7A3E9D"); t.function = Hex(@"#6F5A00");
     t.errorText = Hex(@"#B3261E"); t.warningText = Hex(@"#8A5A00"); t.successText = Hex(@"#1E7A46");
     return t;
 }
